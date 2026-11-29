@@ -49,6 +49,37 @@ async function loadAssignment(args: AssignmentArgs): Promise<LoadedAssignment> {
   });
 }
 
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Re-reads the page until every listed box carries a mark.
+ *
+ * WebAssign grades asynchronously, so the HTML returned by a submit can still
+ * show the previous state. Re-reading costs no attempt; submitting again would.
+ */
+async function waitForMarks(
+  wa: WebAssignSession,
+  launch: WebAssignLaunch,
+  questionId: string,
+  boxes: number[],
+  opts: { tries?: number; delayMs?: number } = {},
+): Promise<{ page: WaPage; html: string }> {
+  const tries = opts.tries ?? 5;
+  const delayMs = opts.delayMs ?? 700;
+
+  let html = await wa.html(launch.assignmentUrl);
+  let page = parseAssignmentPage(html);
+  for (let i = 0; i < tries; i += 1) {
+    const question = page.questions.find((q) => q.questionId === questionId);
+    const missing = boxes.filter((box) => !question?.parts.find((p) => p.box === box)?.mark);
+    if (missing.length === 0) return { page, html };
+    await sleep(delayMs);
+    html = await wa.html(launch.assignmentUrl);
+    page = parseAssignmentPage(html);
+  }
+  return { page, html };
+}
+
 export function findQuestion(page: WaPage, codeOrId: string): WaQuestion {
   const wanted = codeOrId.trim();
   const found = page.questions.find(
@@ -582,7 +613,7 @@ export function registerWebAssignTools(server: McpServer): void {
     {
       title: 'Answer and advance one WebAssign tutorial step',
       description:
-        'SUBMITS the supplied answers for the active tutorial boxes, verifies each was graded, then advances to the next step. Each submitted box consumes one attempt and cannot be undone. Refuses to advance while an enabled box is ungraded, because WebAssign forfeits ungraded parts on advance. Requires writes enabled AND confirm: true. Call with dryRun: true first to see exactly what it would do.',
+        'SUBMITS the supplied answers for the active tutorial boxes, waits for WebAssign\'s asynchronous grading, verifies each was graded, then advances to the next step. Each submitted box consumes one attempt and cannot be undone. Refuses to advance while an enabled box is ungraded, because WebAssign forfeits ungraded parts on advance. Requires writes enabled AND confirm: true. Call with dryRun: true first to see exactly what it would do.',
       inputSchema: {
         courseId: z.string().describe('Blackboard course id, e.g. "_12345_1".'),
         contentId: z.string().describe('Blackboard content id of the blti-link item.'),
@@ -683,6 +714,27 @@ export function registerWebAssignTools(server: McpServer): void {
           hint: after?.hint,
           attempts: `${after?.attemptsUsed ?? '-'}/${after?.attemptsMax ?? '-'}`,
         });
+      }
+
+      if (results.length > 0) {
+        const settled = await waitForMarks(
+          wa,
+          launch,
+          question.questionId,
+          results.map((r) => r.box),
+        );
+        currentHtml = settled.html;
+        currentPage = settled.page;
+        for (const result of results) {
+          const part = currentPage.questions
+            .find((q) => q.questionId === question.questionId)
+            ?.parts.find((p) => p.box === result.box);
+          if (part) {
+            result.mark = part.mark;
+            result.hint = part.hint;
+            result.attempts = `${part.attemptsUsed ?? '-'}/${part.attemptsMax ?? '-'}`;
+          }
+        }
       }
 
       // Verify before advancing. A submit that did not grade must stop the tool,

@@ -236,7 +236,7 @@ export function registerWebAssignTools(server: McpServer): void {
       inputSchema: {
         courseId: z.string().describe('Blackboard course id, e.g. "_12345_1".'),
         contentId: z.string().describe('Blackboard content id of the blti-link item.'),
-        maxChars: z.number().int().min(200).max(40000).optional().describe('Character budget for question text. Default 12000.'),
+        maxChars: z.number().int().min(200).max(60000).optional().describe('Character budget per question. Default 8000.'),
         fromQuestion: z.number().int().min(1).optional().describe('First question to show. Default 1.'),
         maxQuestions: z.number().int().min(1).max(50).optional().describe('Questions per call. Default 10.'),
       },
@@ -244,7 +244,7 @@ export function registerWebAssignTools(server: McpServer): void {
     },
     guard('wa_get_assignment', async (args) => {
       const { page, html } = await loadAssignment(args);
-      const budget = args.maxChars ?? 12_000;
+      const budget = args.maxChars ?? 8_000;
       const from = args.fromQuestion ?? 1;
       const take = args.maxQuestions ?? 10;
       const visible = page.questions.slice(from - 1, from - 1 + take);
@@ -259,13 +259,16 @@ export function registerWebAssignTools(server: McpServer): void {
           { field: 'tutorial steps', value: extractTutorialTokens(html).map((t) => `${t.step} (${t.source})`).join(', ') || undefined },
         ]),
       ];
-      let used = 0;
       for (const q of visible) {
+        const promptText = q.prompt.length > budget ? `${q.prompt.slice(0, budget)}…` : q.prompt;
         const line = [
           '',
           `## ${q.title} — attempts ${attemptText(q.attemptsUsed, q.attemptsMax)}${q.exhausted ? ' (EXHAUSTED)' : ''}`,
           '',
-          q.prompt,
+          promptText,
+          ...(q.prompt.length > budget
+            ? ['', `_Question text shortened to ${budget} characters. Call again with a larger maxChars to read the rest._`]
+            : []),
           '',
           table(
             q.parts.map((p) => ({
@@ -281,12 +284,7 @@ export function registerWebAssignTools(server: McpServer): void {
             })),
           ),
         ].join('\n');
-        if (used + line.length > budget) {
-          lines.push('', '_Question text truncated. Raise maxChars to see more._');
-          break;
-        }
         lines.push(line);
-        used += line.length;
       }
       const last = from - 1 + visible.length;
       if (last < page.questions.length) {

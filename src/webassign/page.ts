@@ -1,6 +1,12 @@
 import { decodeEntities, htmlToText } from '../lib/extract.js';
 
 /**
+ * Safety valve, not a display limit. Real tutorial prompts run past 10k once
+ * math noise is stripped; the display budget belongs to the tool, not the parser.
+ */
+const MAX_PROMPT_CHARS = 60_000;
+
+/**
  * Extracts structure from a WebAssign assignment page.
  *
  * WebAssign renders questions server-side, so there is no API to call. The
@@ -545,7 +551,7 @@ export function parseAssignmentPage(html: string): WaPage {
       .replace(/\[embedded:[^\]]*\]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    const prompt = promptText.slice(0, 4000);
+    const prompt = promptText.slice(0, MAX_PROMPT_CHARS);
 
     page.questions.push({
       questionId,

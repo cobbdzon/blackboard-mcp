@@ -419,6 +419,38 @@ Blackboard strips a question from a submitted attempt when the course hides resu
 
 The Ultra API is larger than what's wrapped here. `bb_raw_request` is the answer when the tool you need doesn't exist.
 
+## WebAssign (LTI)
+
+Assignments published as Cengage WebAssign LTI links can be launched and read through the same session, using the Blackboard `blti-link` item as the entry point. The launch follows Blackboard's OIDC initiation, the Cengage gateway and SSO, and lands on the WebAssign assignment page. No separate sign-in is needed when the browser session includes Cengage cookies.
+
+Read tools:
+
+| Tool | Purpose |
+|---|---|
+| `wa_launch` | Launch a `blti-link` and report its deployment id and session |
+| `wa_list_assignments` | List WebAssign assignments with due dates and scores |
+| `wa_get_assignment` | Read questions, points, saved answers and figure captions |
+| `wa_attempts` | Attempts used and remaining for every question part |
+| `wa_session_status` | Seconds left in the WebAssign session |
+
+Write tools (all require `BLACKBOARD_MCP_ALLOW_WRITES=1`):
+
+| Tool | Purpose |
+|---|---|
+| `wa_save_answer` | Autosave an answer. **Does not consume an attempt** and can be overwritten |
+| `wa_submit_answer` | Grade one answer. Consumes an attempt; requires `confirm: true` |
+| `wa_advance_tutorial` | Move a sequential tutorial to its next step; requires `confirm: true` |
+
+`wa_submit_answer` refuses a part with no attempts left, and requires `acknowledgeLastAttempt: true` when only one remains. Always call `wa_attempts` first and get the user's explicit go-ahead before spending an attempt. Every tool echoes the attempts remaining after a submission; if WebAssign's response does not show an attempt being consumed, the result is reported as unconfirmed rather than successful.
+
+Figures are described using WebAssign's own accessibility captions (`figcaption.alt-cap`), which WebAssign attaches to its plot images. The image URL is returned only when no caption exists.
+
+The first WebAssign launch after upgrading needs `blackboard-mcp auth login` again so the Cengage and WebAssign cookies are imported into the stored session. Check the chain with:
+
+```bash
+blackboard-mcp webassign probe <courseId> <contentId>
+```
+
 ## Prompts
 
 Workflows your client surfaces as slash commands:
@@ -549,6 +581,8 @@ blackboard-mcp doctor                 Diagnose configuration
 blackboard-mcp install [client]       Register with an MCP client
 blackboard-mcp courses                List your courses
 blackboard-mcp endpoints [filter]     Show the endpoint map
+blackboard-mcp webassign probe <courseId> <contentId>
+                                      Launch a WebAssign item and show its attempts
 ```
 
 ## Troubleshooting
@@ -590,6 +624,8 @@ pnpm inspect         # MCP Inspector against the built server
 - **No OCR** for scanned PDFs.
 - **Ultra-oriented.** Courses in the older Classic experience expose less through this API. `bb_raw_request` is the fallback.
 - **Unofficial.** This uses an internal API with no stability guarantee. Blackboard may change it without notice, which is why HAR import exists.
+- **WebAssign writes are per question.** There is no "submit whole assignment" tool; WebAssign marks an assignment complete when its questions are answered or exhausted. Multiple-choice answer submission is not implemented.
+- **WebAssign sessions are short.** They expire roughly every half hour. The tools re-launch automatically, but that needs a live Blackboard session and the browser's Cengage cookies, imported with `auth login`.
 
 ## Legal
 

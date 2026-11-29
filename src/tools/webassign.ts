@@ -624,6 +624,7 @@ export function registerWebAssignTools(server: McpServer): void {
           .describe('Answers to submit, one per active box.'),
         nextStep: z.string().optional().describe('Tutorial step token. Required when more than one candidate exists.'),
         dryRun: z.boolean().optional().describe('Report the plan without writing anything.'),
+        advanceOnly: z.boolean().optional().describe('Advance without submitting. Only valid when no enabled box is ungraded.'),
         acknowledgeForfeit: z.boolean().optional().describe('Allow advancing over an ungraded box, losing its credit.'),
         acknowledgeLastAttempt: z.boolean().optional().describe('Must be true to spend the final attempt on any box.'),
         confirm: z.boolean().describe('Must be true for a real run.'),
@@ -641,6 +642,11 @@ export function registerWebAssignTools(server: McpServer): void {
       if (args.acknowledgeLastAttempt !== undefined && args.acknowledgeLastAttempt !== true) {
         throw new BlackboardError('BAD_INPUT', 'acknowledgeLastAttempt must be true when supplied.', {
           hint: 'Either omit it, or pass true after telling the user this spends their final attempt.',
+        });
+      }
+      if (args.advanceOnly === true && (args.answers?.length ?? 0) > 0) {
+        throw new BlackboardError('BAD_INPUT', 'advanceOnly cannot be combined with answers.', {
+          hint: 'Either submit answers, or advanceOnly, not both.',
         });
       }
 
@@ -680,14 +686,17 @@ export function registerWebAssignTools(server: McpServer): void {
         );
       }
 
-      if (plan.blocked.length > 0 && args.acknowledgeForfeit !== true) {
+      // Nothing enabled means an intro or summary page: advancing loses nothing,
+      // and it is the only way to reveal the next step's text.
+      const advancingIntro = plan.active.length === 0;
+      if (!advancingIntro && plan.blocked.length > 0 && args.acknowledgeForfeit !== true) {
         throw new BlackboardError('FORBIDDEN', `Box(es) ${plan.blocked.join(', ')} are ungraded.`, {
           hint: 'Advancing now forfeits them permanently. Supply answers for those boxes, or pass acknowledgeForfeit: true to accept the loss.',
         });
       }
 
       const results: Array<{ box: number; mark?: string; hint?: string; attempts: string }> = [];
-      for (const submitted of answers) {
+      for (const submitted of args.advanceOnly === true ? [] : answers) {
         const part = question.parts.find((p) => p.box === submitted.box);
         if (!part) {
           throw new BlackboardError('BAD_INPUT', `Question ${question.questionId} has no box ${submitted.box}.`, {
@@ -740,10 +749,9 @@ export function registerWebAssignTools(server: McpServer): void {
       // Verify before advancing. A submit that did not grade must stop the tool,
       // because advancing would forfeit the part.
       const refreshed = currentPage.questions.find((q) => q.questionId === question.questionId);
-      const stillUngraded = (refreshed?.parts ?? [])
-        .filter((p) => p.enabled !== false && !p.mark)
-        .map((p) => p.box);
-      if (stillUngraded.length > 0 && args.acknowledgeForfeit !== true) {
+      const activeParts = (refreshed?.parts ?? []).filter((p) => p.enabled !== false);
+      const stillUngraded = activeParts.filter((p) => !p.mark).map((p) => p.box);
+      if (activeParts.length > 0 && stillUngraded.length > 0 && args.acknowledgeForfeit !== true) {
         return text(
           [
             `# Stopped before advancing: ${question.code ?? question.questionId}`,
@@ -791,7 +799,11 @@ export function registerWebAssignTools(server: McpServer): void {
             { field: 'new stamp', value: advancedPage.stamp },
           ]),
           '',
-          '_Call wa_get_assignment for the new step text before answering._',
+          nextQuestion?.lastStep
+            ? `Step ${nextQuestion.lastStep.index}: ${nextQuestion.lastStep.text.slice(0, 8000)}`
+            : '_No step text in the returned page._',
+          '',
+          '_Call wa_get_assignment for the rest of the step text before answering._',
         ].join('\n'),
       );
     }),

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { BlackboardError } from '../lib/errors.js';
 import { WebAssignSession, type WebAssignLaunch } from '../webassign/launch.js';
-import { parseAssignmentPage, extractNextStep, type WaPage, type WaPart, type WaQuestion } from '../webassign/page.js';
+import { parseAssignmentPage, extractTutorialTokens, type WaPage, type WaPart, type WaQuestion } from '../webassign/page.js';
 import { advanceTutorial, answerEntry, assertAttemptsAvailable, autosave, submitAnswer } from '../webassign/client.js';
 import { assertWritesEnabled, getClient, guard, text, table, relativeDue } from './helpers.js';
 
@@ -201,7 +201,7 @@ export function registerWebAssignTools(server: McpServer): void {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     guard('wa_get_assignment', async (args) => {
-      const { page } = await loadAssignment(args);
+      const { page, html } = await loadAssignment(args);
       const budget = args.maxChars ?? 12_000;
       const lines = [
         `# ${page.title || 'WebAssign assignment'}`,
@@ -211,6 +211,7 @@ export function registerWebAssignTools(server: McpServer): void {
           { field: 'due', value: page.dueDate },
           { field: 'score', value: page.totalScore === undefined ? undefined : `${page.totalScore}/${page.totalPossible ?? '?'}` },
           { field: 'attempts', value: `${page.questions.filter((q) => q.exhausted).length} of ${page.questions.length} questions exhausted` },
+          { field: 'tutorial steps', value: extractTutorialTokens(html).map((t) => `${t.step} (${t.source})`).join(', ') || undefined },
         ]),
       ];
       let used = 0;
@@ -396,7 +397,11 @@ export function registerWebAssignTools(server: McpServer): void {
       const { question, part } = findPart(page, args.questionCodeOrId, args.box);
       assertAttemptsAvailable(part, args.acknowledgeLastAttempt === true);
 
-      const isTutorial = /\.SA$/.test(question.code ?? '') || extractNextStep(html) !== undefined;
+      // Codes end with a trailing dot ("…MI.SA."), so allow it. A question whose
+      // page section carries tutorial controls is also a tutorial.
+      const isTutorial =
+        /\.SA\.?$/.test(question.code ?? '') ||
+        extractTutorialTokens(html, question.questionId).length > 0;
       const returnedHtml = await submitAnswer(
         wa,
         launch,
@@ -445,6 +450,10 @@ export function registerWebAssignTools(server: McpServer): void {
         courseId: z.string().describe('Blackboard course id, e.g. "_12345_1".'),
         contentId: z.string().describe('Blackboard content id of the blti-link item.'),
         questionCodeOrId: z.string().describe('Question code or question id of the tutorial.'),
+        nextStep: z
+          .string()
+          .optional()
+          .describe('Tutorial step token, e.g. "5503089_0_0_5". Required when the page offers more than one candidate.'),
         confirm: z.boolean().describe('Must be true.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -460,11 +469,21 @@ export function registerWebAssignTools(server: McpServer): void {
 
       const { wa, launch, page, html } = await loadAssignment(args);
       const question = findQuestion(page, args.questionCodeOrId);
-      const nextStep = extractNextStep(html);
-      if (!nextStep || !nextStep.startsWith(`${question.questionId}_`)) {
-        throw new BlackboardError('UNSUPPORTED', `No next tutorial step was found for ${question.code ?? question.questionId}.`, {
-          hint: 'This question may not be a sequential tutorial, or it may already be finished.',
-        });
+      const candidates = extractTutorialTokens(html, question.questionId);
+
+      let nextStep = args.nextStep;
+      if (!nextStep) {
+        if (candidates.length === 1) {
+          nextStep = candidates[0]!.step;
+        } else if (candidates.length === 0) {
+          throw new BlackboardError('UNSUPPORTED', `No tutorial step was found for ${question.code ?? question.questionId}.`, {
+            hint: 'Submitting an answer usually advances a tutorial by itself. Re-read with wa_get_assignment, then pass nextStep explicitly if a skip is still needed.',
+          });
+        } else {
+          throw new BlackboardError('BAD_INPUT', `Question ${question.questionId} offers ${candidates.length} tutorial steps.`, {
+            hint: `Pass nextStep as one of: ${candidates.map((c) => c.step).join(', ')}.`,
+          });
+        }
       }
       const after = parseAssignmentPage(
         await advanceTutorial(wa, launch, page.csrfToken, nextStep, page.stamp),

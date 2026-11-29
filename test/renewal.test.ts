@@ -209,6 +209,43 @@ describe('refreshSession and identity-provider cookies', () => {
   });
 });
 
+describe('linked LTI vendor cookies', () => {
+  test('survive a renewal that would otherwise prune hosts outside the SSO chain', async () => {
+    // A WebAssign session lives in cookies on a third-party host. Dropping them
+    // on every Blackboard renewal would silently kill an in-progress assignment.
+    const WA = 'www.webassign.net';
+    const jar = new CookieJar();
+    await jar.setCookie(`BbRouter=expires:1,id:1,xsrf:OLD; Path=/; Secure`, `${BB}/`);
+    await jar.setCookie(`UserPass=abc; Domain=${WA}; Path=/; Secure`, `https://${WA}/`);
+    const session = new Session(BB, jar, 'OLD', 'test-agent', new Date(), undefined, [IDP], [WA]);
+
+    stubFetch((url) =>
+      url.pathname === '/ultra'
+        ? page('<html>ultra</html>', ['BbRouter=expires:2,id:2,xsrf:NEW; Path=/; Secure'])
+        : new Response('unexpected', { status: 500 }),
+    );
+
+    assert.equal((await refreshSession(session)).ok, true);
+    assert.equal((await session.jar.getCookies(`https://${WA}/`)).length, 1);
+  });
+
+  test('are persisted and read back from the stored session', async () => {
+    const session = new Session(
+      BB,
+      new CookieJar(),
+      undefined,
+      'test-agent',
+      new Date(),
+      undefined,
+      [],
+      ['www.webassign.net'],
+    );
+    await session.persist();
+    const loaded = await Session.load();
+    assert.deepEqual(loaded.linkedHosts, ['www.webassign.net']);
+  });
+});
+
 describe('stored session sharing between processes', () => {
   test('a long-running process adopts a newer sign-in', async () => {
     const server = await makeSession({ xsrf: 'OLD', capturedAt: new Date('2026-01-01T00:00:00Z') });

@@ -30,6 +30,8 @@ export const StoredSessionSchema = z.object({
    * Pinned so silent refresh knows where it is allowed to send cookies.
    */
   idpHosts: z.array(z.string()).optional(),
+  /** Third-party hosts reached through an LTI launch. Pin so renewal keeps their cookies. */
+  linkedHosts: z.array(z.string()).optional(),
   /** Cached identity so `whoami` does not need a round trip. */
   user: z
     .object({
@@ -56,6 +58,8 @@ export class Session {
     public user: StoredSession['user'],
     /** IdP hosts this session is permitted to re-authenticate through. */
     public idpHosts: string[] = [],
+    /** Linked tool hosts whose cookies must survive Blackboard's SSO renewal. */
+    public linkedHosts: string[] = [],
   ) {}
 
   /**
@@ -87,6 +91,7 @@ export class Session {
       new Date(s.capturedAt),
       s.user,
       s.idpHosts ?? [],
+      s.linkedHosts ?? [],
     );
     session.storedMtimeMs = mtime;
     return session;
@@ -274,6 +279,7 @@ export class Session {
     this.capturedAt = fresh.capturedAt;
     this.user = fresh.user ?? this.user;
     this.idpHosts = fresh.idpHosts;
+    this.linkedHosts = fresh.linkedHosts;
     log.info('Picked up a newer stored session', { capturedAt: fresh.capturedAt.toISOString() });
     return true;
   }
@@ -292,6 +298,7 @@ export class Session {
       capturedAt: this.capturedAt.toISOString(),
       user: this.user,
       idpHosts: this.idpHosts,
+      linkedHosts: this.linkedHosts,
     };
     await writeSecret(payload);
     this.storedMtimeMs = storedMtimeMs();

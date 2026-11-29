@@ -203,7 +203,7 @@ export async function refreshSession(
         // only when the chain named a provider, and never touch pinned ones.
         const external = [...hostsSeen].filter((h) => h !== baseHost);
         if (external.length > 0) {
-          await pruneToHosts(jar, [baseHost, ...hostsSeen, ...session.idpHosts]);
+          await pruneToHosts(jar, [baseHost, ...hostsSeen, ...session.idpHosts, ...session.linkedHosts]);
           session.idpHosts = external;
         }
         session.jar = jar;

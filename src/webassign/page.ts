@@ -20,7 +20,7 @@ export interface WaPart {
   position: number;
   box: number;
   answerBoxId: string;
-  kind: 'response' | 'choice';
+  kind: 'response' | 'choice' | 'numeric';
   attemptsUsed: number | null;
   attemptsMax: number | null;
   attemptsRemaining: number | null;
@@ -152,6 +152,61 @@ function figuresOf(html: string): WaFigure[] {
   return out;
 }
 
+interface PartTableState {
+  used: number | null;
+  max: number | null;
+  score?: number;
+  possible?: number;
+}
+
+/**
+ * Reads the per-box attempts and score from the question's detail table.
+ *
+ * The table is the only per-box source that survives a partial page: its cell
+ * ids embed the box number, so nothing has to be inferred from position.
+ */
+function partTable(block: string, questionId: string): Map<number, PartTableState> {
+  const out = new Map<number, PartTableState>();
+  const boxes: number[] = [];
+
+  const cellRe = new RegExp(
+    `<td\\b[^>]*\\bid\\s*=\\s*["']dashboard_box_(\\d+)${questionId}["'][^>]*>([\\s\\S]*?)<\\/td>`,
+    'gi',
+  );
+  let match: RegExpExecArray | null;
+  while ((match = cellRe.exec(block)) !== null) {
+    const box = Number(match[1]);
+    const inner = match[2] ?? '';
+    const flat = decodeEntities(inner.replace(/<[^>]+>/g, ' ')).trim();
+    const possibleText = /([0-9]+(?:\.[0-9]+)?)\s*$/.exec(flat)?.[1];
+    const scoreText = /<span\b[^>]*class\s*=\s*["'][^"']*score[^"']*["'][^>]*>([\s\S]*?)<\/span>/i
+      .exec(inner)?.[1];
+    const scoreDigits = scoreText ? decodeEntities(scoreText).replace(/[^0-9.]/g, '') : '';
+    out.set(box, {
+      used: null,
+      max: null,
+      score: scoreDigits ? Number(scoreDigits) : undefined,
+      possible: possibleText ? Number(possibleText) : undefined,
+    });
+    boxes.push(box);
+  }
+
+  const subsRe = /<td\b[^>]*class\s*=\s*["'][^"']*submissions[^"']*["'][^>]*>([^<]*)<\/td>/gi;
+  const subs: Array<{ used: number | null; max: number | null }> = [];
+  while ((match = subsRe.exec(block)) !== null) {
+    subs.push(parseFraction(match[1]?.trim()));
+  }
+
+  if (boxes.length > 0 && boxes.length === subs.length) {
+    boxes.forEach((box, index) => {
+      const state = out.get(box)!;
+      state.used = subs[index]!.used;
+      state.max = subs[index]!.max;
+    });
+  }
+  return out;
+}
+
 /** Reads the per-question, per-part attempt counters. */
 export function parseAttempts(html: string): Array<{
   questionId: string;
@@ -238,45 +293,73 @@ export function parseAssignmentPage(html: string): WaPage {
     const summaryParts = Array.isArray(summary?.parts) ? (summary.parts as Record<string, unknown>[]) : [];
     const overall = parseFraction(display?.submissions);
 
-    const fieldRe = /<(?:input|select|textarea)\b[^>]*\bname\s*=\s*["']((?:RA|RC)_(\d+)_(\d+)_(\d+)_(\d+))["']/gi;
-    const seen = new Set<string>();
-    const parts: WaPart[] = [];
+    // Answer boxes come from two places. Math and choice answers have a named
+    // input; numeric boxes have no named input at all and exist only as
+    // `wa_question_box` metadata. Reading both is what makes tutorial steps
+    // visible to the tools.
+    const declared = new Map<number, { position: number; answerBoxId: string; prefix: string }>();
+
+    const nameRe = /<(?:input|select|textarea)\b[^>]*\bname\s*=\s*["'](R[A-Z])_(\d+)_(\d+)_(\d+)_(\d+)["']/gi;
     let fieldMatch: RegExpExecArray | null;
-    while ((fieldMatch = fieldRe.exec(block)) !== null) {
-      const name = fieldMatch[1]!;
-      if (seen.has(name)) continue;
-      seen.add(name);
+    while ((fieldMatch = nameRe.exec(block)) !== null) {
+      const prefix = fieldMatch[1]!;
       const qid = fieldMatch[2]!;
       const pos = Number(fieldMatch[3]!);
       const box = Number(fieldMatch[4]!);
+      const answerBoxId = fieldMatch[5]!;
       if (qid !== questionId) continue;
-      // Answer boxes appear in DOM order, which matches summary.parts order.
-      const part = summaryParts[parts.length];
-      const used = numberOrUndefined(part?.submissions) ?? null;
-      const max = numberOrUndefined(part?.totalSubmissions) ?? overall.max;
-      const figure = figuresOf(block).find((f) => f.caption || f.imageUrl) ??
-        (parts.find((p) => p.figure)?.figure);
-      parts.push({
-        questionId,
-        position: pos,
-        box,
-        answerBoxId: fieldMatch[5]!,
-        kind: name.startsWith('RC_') ? 'choice' : 'response',
-        ...countsOf(used, max),
-        scoreState: typeof part?.scoreState === 'string' ? part.scoreState : undefined,
-        score: numberOrUndefined(part?.score),
-        possible: numberOrUndefined(part?.total),
-        savedAnswer: answers.get(`${qid}_${pos}_${box}`),
-        figure,
-      });
+      declared.set(box, { position: pos, answerBoxId, prefix });
     }
 
-    // A question sometimes exposes attempts but no answer inputs (finished
-    // or hidden questions). Keep the counters rather than dropping it.
+    const boxTagRe = /<input\b[^>]*\bclass\s*=\s*["'][^"']*wa_question_box[^"']*["'][^>]*>/gi;
+    while ((fieldMatch = boxTagRe.exec(block)) !== null) {
+      const value = firstAttr(fieldMatch[0], 'value');
+      const parsed = value ? /^(R[A-Z])_(\d+)_(\d+)_(\d+)_(\d+)$/.exec(value) : null;
+      if (!parsed) continue;
+      const prefix = parsed[1]!;
+      const qid = parsed[2]!;
+      const pos = Number(parsed[3]!);
+      const box = Number(parsed[4]!);
+      const answerBoxId = parsed[5]!;
+      if (qid !== questionId) continue;
+      if (!declared.has(box)) declared.set(box, { position: pos, answerBoxId, prefix });
+    }
+
+    const boxes = [...declared.keys()].sort((a, b) => a - b);
+    const table = partTable(block, questionId);
+    const figures = figuresOf(block);
+
+    const parts: WaPart[] = boxes.map((box, index) => {
+      const info = declared.get(box)!;
+      // summary.parts is one entry per box, in box order, so look it up by the
+      // box's position in the sorted box list rather than by discovery order.
+      const summaryPart = summaryParts.length === boxes.length ? summaryParts[index] : undefined;
+      const fromTable = table.get(box);
+      const used = fromTable?.used ?? numberOrUndefined(summaryPart?.submissions) ?? null;
+      const max = fromTable?.max ?? numberOrUndefined(summaryPart?.totalSubmissions) ?? overall.max;
+      const kind: WaPart['kind'] =
+        info.prefix === 'RC' ? 'choice' : info.prefix === 'RN' ? 'numeric' : 'response';
+      return {
+        questionId,
+        position: info.position,
+        box,
+        answerBoxId: info.answerBoxId,
+        kind,
+        ...countsOf(used, max),
+        scoreState: typeof summaryPart?.scoreState === 'string' ? summaryPart.scoreState : undefined,
+        score: fromTable?.score ?? numberOrUndefined(summaryPart?.score),
+        possible: fromTable?.possible ?? numberOrUndefined(summaryPart?.total),
+        savedAnswer: answers.get(`${questionId}_${info.position}_${box}`),
+        figure: figures[index],
+      };
+    });
+
+    // A question sometimes exposes attempts but no answer boxes (finished or
+    // hidden questions). Keep the counters rather than dropping the question.
     if (parts.length === 0 && summaryParts.length > 0) {
-      summaryParts.forEach((part, box) => {
-        const used = numberOrUndefined(part.submissions) ?? null;
-        const max = numberOrUndefined(part.totalSubmissions) ?? overall.max;
+      summaryParts.forEach((summaryPart, box) => {
+        const used = numberOrUndefined(summaryPart.submissions) ?? null;
+        const max = numberOrUndefined(summaryPart.totalSubmissions) ?? overall.max;
         parts.push({
           questionId,
           position,
@@ -284,10 +367,9 @@ export function parseAssignmentPage(html: string): WaPage {
           answerBoxId: '',
           kind: 'response',
           ...countsOf(used, max),
-          scoreState: typeof part.scoreState === 'string' ? part.scoreState : undefined,
-          score: numberOrUndefined(part.score),
-          possible: numberOrUndefined(part.total),
-          figure: figuresOf(block)[box],
+          scoreState: typeof summaryPart.scoreState === 'string' ? summaryPart.scoreState : undefined,
+          score: numberOrUndefined(summaryPart.score),
+          possible: numberOrUndefined(summaryPart.total),
         });
       });
     }

@@ -232,9 +232,52 @@ export function parseAttempts(html: string): Array<{
   }));
 }
 
-/** The start token for a sequential tutorial, when the page exposes one. */
-export function extractNextStep(html: string): string | undefined {
-  return /tutorialStart\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)/.exec(html)?.[2];
+export interface TutorialToken {
+  questionId: string;
+  /** Value to send as `next_step`, e.g. "5503089_0_0_5". */
+  step: string;
+  source: 'start' | 'skip';
+}
+
+/**
+ * Every tutorial token that belongs to a question.
+ *
+ * Pages expose both `tutorialStart('qid_0','qid_0_0_N')` and
+ * `tutorialSkipStep('qid_0_0_N')`, and a page with two tutorials mixes them.
+ * Returning all of them lets the caller refuse to guess.
+ */
+export function extractTutorialTokens(html: string, questionId?: string): TutorialToken[] {
+  const found: TutorialToken[] = [];
+  const startRe = /tutorialStart\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)/g;
+  const skipRe = /tutorialSkipStep\(\s*['"]([^'"]+)['"]\s*\)/g;
+
+  let match: RegExpExecArray | null;
+  while ((match = startRe.exec(html)) !== null) {
+    const step = match[2]!;
+    found.push({ questionId: step.split('_')[0] ?? '', step, source: 'start' });
+  }
+  while ((match = skipRe.exec(html)) !== null) {
+    const step = match[1]!;
+    found.push({ questionId: step.split('_')[0] ?? '', step, source: 'skip' });
+  }
+
+  const unique = new Map<string, TutorialToken>();
+  for (const token of found) {
+    if (questionId && token.questionId !== questionId) continue;
+    unique.set(token.step, token);
+  }
+  return [...unique.values()];
+}
+
+/**
+ * The next tutorial step, or undefined when it is not unambiguous.
+ *
+ * Never picks between competing tokens: skipping the wrong step is worse than
+ * telling the caller to choose.
+ */
+export function extractNextStep(html: string, questionId?: string): string | undefined {
+  const tokens = extractTutorialTokens(html, questionId);
+  return tokens.length === 1 ? tokens[0]!.step : undefined;
 }
 
 /** Parses the whole assignment page into a structured, bounded result. */

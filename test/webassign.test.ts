@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseAssignmentPage, parseAttempts, extractNextStep } from '../dist/webassign/page.js';
-import { parseLaunchForm } from '../dist/webassign/launch.js';
+import { parseAssignmentPage, parseAttempts, extractNextStep, extractTutorialTokens } from '../dist/webassign/page.js';
+import { parseLaunchForm, WebAssignSession, isWebAssignLoginRedirect } from '../dist/webassign/launch.js';
 import { isLaunchHost, isWebAssignHost } from '../dist/webassign/hosts.js';
 import { assertAttemptsAvailable } from '../dist/webassign/client.js';
 import { findQuestion, findPart } from '../dist/tools/webassign.js';
@@ -158,5 +158,83 @@ describe('webassign launch form parsing', () => {
   test('ignores ordinary forms', () => {
     const form = parseLaunchForm('<form action="/search"><input name="q" value="x"></form>', 'https://x.test/');
     assert.equal(form, null);
+  });
+});
+
+describe('webassign numeric boxes and per-box attempts', () => {
+  const page = parseAssignmentPage(fixture('tutorial-page.html'));
+  const question = page.questions.find((q) => q.questionId === '7000001')!;
+
+  test('numeric boxes are discovered from wa_question_box metadata', () => {
+    assert.equal(question.parts.length, 2);
+    assert.deepEqual(question.parts.map((p) => p.box), [0, 1]);
+    assert.deepEqual(question.parts.map((p) => p.kind), ['response', 'numeric']);
+  });
+
+  test('attempts come from the part table, not from position', () => {
+    // summary.parts[0] says submissions=1, but box 0's table row says 0/5.
+    assert.equal(question.parts[0]!.attemptsUsed, 0);
+    assert.equal(question.parts[0]!.attemptsMax, 5);
+    assert.equal(question.parts[1]!.attemptsUsed, 1);
+    assert.equal(question.parts[1]!.attemptsMax, 5);
+  });
+
+  test('score and possible come from the part table', () => {
+    assert.equal(question.parts[0]!.score, undefined);
+    assert.equal(question.parts[0]!.possible, 0.5);
+    assert.equal(question.parts[1]!.score, 0.5);
+    assert.equal(question.parts[1]!.possible, 0.5);
+  });
+
+  test('an exhausted part is flagged', () => {
+    const noAttempts = parseAssignmentPage(
+      fixture('tutorial-page.html').replace(/class="submissions ">\d\/5</g, 'class="submissions ">5/5</td>'),
+    );
+    const q = noAttempts.questions.find((x) => x.questionId === '7000001')!;
+    assert.equal(q.parts[0]!.exhausted, true);
+    assert.equal(q.parts[1]!.exhausted, true);
+  });
+
+  test('tutorial tokens are scoped to a question', () => {
+    const all = extractTutorialTokens(fixture('tutorial-page.html'), '7000001');
+    assert.deepEqual(all.map((t) => t.step), ['7000001_0_0_0', '7000001_0_0_2']);
+    assert.ok(!all.some((t) => t.step.startsWith('7000002')));
+  });
+
+  test('an ambiguous tutorial is not guessed', () => {
+    assert.equal(extractNextStep(fixture('tutorial-page.html'), '7000001'), undefined);
+    assert.equal(extractNextStep(fixture('tutorial-page.html'), '7000002'), '7000002_0_0_0');
+  });
+
+  test('login redirects are recognised as session expiry', () => {
+    assert.equal(isWebAssignLoginRedirect('/wa-auth/login?targeturl=x'), true);
+    assert.equal(isWebAssignLoginRedirect('/web/Student/Assignment-Responses/last?dep=1'), false);
+  });
+
+  test('the launch cache is keyed by content, not process-wide', async () => {
+    class FakeSession extends WebAssignSession {
+      opened: string[] = [];
+      protected override async doOpen(contentId: string, courseId: string) {
+        this.opened.push(`${courseId}:${contentId}`);
+        const dep = contentId.replace(/\D/g, '');
+        return {
+          deploymentId: dep,
+          assignmentUrl: `https://www.webassign.net/web/Student/Assignment-Responses/last?dep=${dep}`,
+          sectionId: '1',
+          userId: '1',
+          hops: [],
+        };
+      }
+    }
+
+    const session = new FakeSession({} as never);
+    const first = await session.open('_2_1', '_1_1');
+    const again = await session.open('_2_1', '_1_1');
+    const second = await session.open('_3_1', '_1_1');
+
+    assert.equal(first.deploymentId, '21');
+    assert.equal(again.deploymentId, '21');
+    assert.equal(second.deploymentId, '31');
+    assert.deepEqual(session.opened, ['_1_1:_2_1', '_1_1:_3_1']);
   });
 });

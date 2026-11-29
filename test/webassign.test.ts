@@ -81,6 +81,19 @@ describe('webassign page parsing', () => {
     assert.equal(attempts[1]!.exhausted, true);
   });
 
+  test('prompt text does not leak inline scripts', () => {
+    const html = `<div id="question7000004_0">
+      <div data-question-Display='{&quot;questionID&quot;:&quot;7000004&quot;}'></div>
+      <div class="studentQuestionContent">
+        <script>MathJax.Hub.Config({tex2jax:{}});</script>
+        Solve this equation.
+      </div>
+    </div>`;
+    const parsed = parseAssignmentPage(html);
+    assert.doesNotMatch(parsed.questions[0]!.prompt, /MathJax|Hub\.Config|tex2jax/);
+    assert.match(parsed.questions[0]!.prompt, /Solve this equation/);
+  });
+
   test('never throws on empty or unrelated input', () => {
     assert.deepEqual(parseAssignmentPage('').questions, []);
     assert.deepEqual(parseAssignmentPage('<html><body>nothing</body></html>').questions, []);

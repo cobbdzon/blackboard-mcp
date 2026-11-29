@@ -495,10 +495,14 @@ export function parseAssignmentPage(html: string): WaPage {
       });
     }
 
+    // Strip on the whole block, then truncate the text. Slicing raw HTML first
+    // cut <script> tags open, which is why MathJax config leaked into prompts.
     const contentAt = block.indexOf('studentQuestionContent');
     const contentStart = contentAt >= 0 ? block.indexOf('>', contentAt) + 1 : -1;
-    const promptSource = contentStart > 0 ? block.slice(contentStart, contentStart + 6000) : block;
-    const prompt = htmlToText(promptSource).replace(/\s+/g, ' ').trim().slice(0, 4000);
+    const promptText = htmlToText(contentStart > 0 ? block.slice(contentStart) : block)
+      .replace(/\s+/g, ' ')
+      .trim();
+    const prompt = promptText.slice(0, 4000);
 
     page.questions.push({
       questionId,

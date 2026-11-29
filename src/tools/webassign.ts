@@ -197,12 +197,17 @@ export function registerWebAssignTools(server: McpServer): void {
         courseId: z.string().describe('Blackboard course id, e.g. "_12345_1".'),
         contentId: z.string().describe('Blackboard content id of the blti-link item.'),
         maxChars: z.number().int().min(200).max(40000).optional().describe('Character budget for question text. Default 12000.'),
+        fromQuestion: z.number().int().min(1).optional().describe('First question to show. Default 1.'),
+        maxQuestions: z.number().int().min(1).max(50).optional().describe('Questions per call. Default 10.'),
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     guard('wa_get_assignment', async (args) => {
       const { page, html } = await loadAssignment(args);
       const budget = args.maxChars ?? 12_000;
+      const from = args.fromQuestion ?? 1;
+      const take = args.maxQuestions ?? 10;
+      const visible = page.questions.slice(from - 1, from - 1 + take);
       const lines = [
         `# ${page.title || 'WebAssign assignment'}`,
         '',
@@ -215,7 +220,7 @@ export function registerWebAssignTools(server: McpServer): void {
         ]),
       ];
       let used = 0;
-      for (const q of page.questions) {
+      for (const q of visible) {
         const line = [
           '',
           `## ${q.title} — attempts ${attemptText(q.attemptsUsed, q.attemptsMax)}${q.exhausted ? ' (EXHAUSTED)' : ''}`,
@@ -242,6 +247,10 @@ export function registerWebAssignTools(server: McpServer): void {
         }
         lines.push(line);
         used += line.length;
+      }
+      const last = from - 1 + visible.length;
+      if (last < page.questions.length) {
+        lines.push('', `_Showing questions ${from}-${last} of ${page.questions.length}. Call again with fromQuestion=${last + 1}._`);
       }
       lines.push('', '_Reading attempts does not consume an attempt._');
       return text(lines.join('\n'));

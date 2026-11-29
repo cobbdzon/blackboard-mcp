@@ -5,7 +5,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CookieJar } from 'tough-cookie';
 
-import { parseAssignmentPage, parseAttempts, extractNextStep, extractTutorialTokens, planTutorialStep } from '../dist/webassign/page.js';
+import { parseAssignmentPage, parseAttempts, extractNextStep, extractTutorialTokens, planTutorialStep, splitSteps } from '../dist/webassign/page.js';
 import { parseLaunchForm, WebAssignSession, isWebAssignLoginRedirect } from '../dist/webassign/launch.js';
 import { isLaunchHost, isWebAssignHost } from '../dist/webassign/hosts.js';
 import { assertAttemptsAvailable } from '../dist/webassign/client.js';
@@ -326,5 +326,38 @@ describe('webassign grader feedback and step planning', () => {
     const plan = planTutorialStep(question, [{ box: 2, answer: '4' }], tokens);
     assert.deepEqual(plan.submits, [2]);
     assert.ok(!plan.blocked.includes(2));
+  });
+});
+
+describe('webassign tutorial step text', () => {
+  const page = parseAssignmentPage(fixture('tutorial-steps.html'));
+  const question = page.questions[0]!;
+
+  test('step text has no embedded markers', () => {
+    assert.doesNotMatch(question.prompt, /\[embedded:/);
+  });
+
+  test('the parser does not truncate a long prompt', () => {
+    const longText = 'Step 1 ' + 'x'.repeat(9000);
+    const html = `<div id="question7000006_0">
+      <div data-question-Display='{&quot;questionID&quot;:&quot;7000006&quot;}'></div>
+      <div class="studentQuestionContent">${longText}</div>
+    </div>`;
+    const parsed = parseAssignmentPage(html);
+    assert.ok(parsed.questions[0]!.prompt.length > 9000);
+  });
+
+  test('steps are split in order', () => {
+    assert.deepEqual(question.steps.map((s) => s.index), [1, 2, 3]);
+  });
+
+  test('lastStep is the highest revealed step', () => {
+    assert.equal(question.lastStep?.index, 3);
+    assert.match(question.lastStep?.text ?? '', /substitute and solve/);
+  });
+
+  test('an unrevealed step is absent', () => {
+    assert.ok(!question.steps.some((s) => s.index === 4));
+    assert.ok(!splitSteps(question.prompt).some((s) => s.index === 4));
   });
 });

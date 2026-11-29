@@ -6,6 +6,7 @@ import { registerGradeTools } from './grades.js';
 import { registerDeadlineTools } from './deadlines.js';
 import { registerCommsTools } from './comms.js';
 import { registerRawTools } from './raw.js';
+import { registerWebAssignTools } from './webassign.js';
 
 export function registerAllTools(server: McpServer): void {
   registerCourseTools(server);
@@ -15,6 +16,7 @@ export function registerAllTools(server: McpServer): void {
   registerDeadlineTools(server);
   registerCommsTools(server);
   registerRawTools(server);
+  registerWebAssignTools(server);
 }
 
 export * from './helpers.js';

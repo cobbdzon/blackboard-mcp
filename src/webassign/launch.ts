@@ -1,6 +1,7 @@
 import type { CookieJar } from 'tough-cookie';
 import type { BlackboardClient } from '../client/index.js';
 import type { BbContent } from '../client/types.js';
+import { expand } from '../client/endpoints.js';
 import { BlackboardError } from '../lib/errors.js';
 import { decodeEntities } from '../lib/extract.js';
 import { log } from '../lib/logger.js';
@@ -75,8 +76,15 @@ export function parseLaunchForm(html: string, baseUrl: string): LaunchForm | nul
       /launchBasicLTI|saml2/.test(action);
     if (!recognised) continue;
 
+    // Cengage emits some handoffs as `//launchBasicLTI/...`, which a plain
+    // URL parse reads as a host named "launchbasiclti". It is a same-origin
+    // path, so normalise it before the allowlist check.
+    // Inline JS escapes the path as `\/launchBasicLTI/...`; a plain URL parse
+    // would read "launchbasiclti" as the host. Normalise it to a same-origin path.
+    const rawAction = decodeAttr(action).replace(/^\\+/, '');
+    const resolved = new URL(rawAction.startsWith('//') ? rawAction.slice(1) : rawAction, baseUrl);
     return {
-      action: new URL(decodeAttr(action), baseUrl).toString(),
+      action: resolved.toString(),
       method: method === 'GET' ? 'GET' : 'POST',
       fields,
     };
@@ -161,7 +169,7 @@ export class WebAssignSession {
 
   private async doOpen(contentId: string, courseId: string): Promise<WebAssignLaunch> {
     const item = await this.client.http.json<BbContent>({
-      path: `v1/courses/${courseId}/contents/${contentId}`,
+      path: expand('content', { courseId, contentId }),
     });
     const detail = item.contentDetail?.['resource/x-bb-blti-link'];
     const launchLink = detail?.launchLink;
@@ -209,6 +217,7 @@ export class WebAssignSession {
         await this.jar.setCookie(raw, url, { ignoreError: true });
       }
       hops.push({ method, url, status: res.status });
+      // Never log query strings: they carry id_tokens, state and auth codes.
       log.debug(`LTI hop ${hops.length}: ${method} ${target.hostname}${target.pathname} -> ${res.status}`);
 
       if (res.status >= 300 && res.status < 400) {
@@ -238,6 +247,7 @@ export class WebAssignSession {
 
       const form = parseLaunchForm(html, url);
       if (form) {
+        log.debug(`LTI form handoff to ${new URL(form.action).host}${new URL(form.action).pathname}`);
         url = form.action;
         method = form.method;
         body = new URLSearchParams([...form.fields.entries()]);
@@ -256,7 +266,8 @@ export class WebAssignSession {
 
     if (!landedHtml) throw hopError(hops, 'LTI launch did not reach WebAssign');
 
-    const dep = new URL(url).searchParams.get('dep');
+    const landed = new URL(url);
+    const dep = landed.searchParams.get('dep');
     if (!dep) throw hopError(hops, 'WebAssign page has no deployment id');
 
     const ayt = /data-ayt='([^']*)'/.exec(landedHtml)?.[1];
@@ -272,10 +283,12 @@ export class WebAssignSession {
       }
     }
 
+    // Some layouts omit data-ayt; the launch URL still carries the section id.
+    const courseKey = /WA-production-(\d+)/.exec(hops.map((h) => h.url).join(' '))?.[1];
     this.launchInfo = {
       deploymentId: dep,
       assignmentUrl: url,
-      sectionId,
+      sectionId: sectionId || courseKey || '',
       userId,
       hops,
     };

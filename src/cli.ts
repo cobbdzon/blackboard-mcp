@@ -14,6 +14,8 @@ import { setLogLevel, type LogLevel } from './lib/logger.js';
 import { stateDir, downloadDir } from './lib/paths.js';
 import { fmtBytes } from './lib/files.js';
 import { install, CLIENTS, type ClientId } from './install.js';
+import { WebAssignSession } from './webassign/launch.js';
+import { parseAssignmentPage } from './webassign/page.js';
 
 /** Writes to stderr: stdout belongs to the JSON-RPC stream. */
 const out = (s = ''): void => void process.stderr.write(`${s}\n`);
@@ -62,6 +64,8 @@ USAGE
   blackboard-mcp install [client]       Register with an MCP client
   blackboard-mcp courses                List your courses (quick check)
   blackboard-mcp endpoints [filter]     Show the endpoint map
+  blackboard-mcp webassign probe <courseId> <contentId>
+                                        Launch a WebAssign item and show its attempts
 
 AUTH LOGIN
   By default this reads the session straight out of your signed-in browser -
@@ -148,6 +152,9 @@ async function main(): Promise<number> {
     case 'endpoints':
       return endpointsCommand(sub);
 
+    case 'webassign':
+      return webassignCommand(sub, rest);
+
     case 'help':
       out(HELP);
       return 0;
@@ -156,6 +163,33 @@ async function main(): Promise<number> {
       out(`Unknown command "${command}".\n`);
       out(HELP);
       return 2;
+  }
+}
+
+async function webassignCommand(sub: string | undefined, rest: string[]): Promise<number> {
+  if (sub !== 'probe' || rest.length < 2) {
+    out('Usage: blackboard-mcp webassign probe <courseId> <contentId>');
+    return 2;
+  }
+  const [courseId, contentId] = rest as [string, string];
+  try {
+    const client = await BlackboardClient.create();
+    const wa = WebAssignSession.forClient(client);
+    const launch = await wa.open(contentId, courseId);
+    const page = parseAssignmentPage(await wa.html(launch.assignmentUrl));
+    out(`deploymentId: ${launch.deploymentId}`);
+    out(`sectionId: ${launch.sectionId || '(not exposed)'}`);
+    out(`title: ${page.title || '(not found)'}`);
+    out(`questions: ${page.questions.length}`);
+    for (const q of page.questions) {
+      out(`  ${q.code ?? q.questionId}: ${q.attemptsUsed ?? '-'}/${q.attemptsMax ?? '-'} (${q.parts.length} part(s))`);
+    }
+    out('chain:');
+    for (const hop of launch.hops) out(`  ${hop.method} ${hop.url} -> ${hop.status}`);
+    return 0;
+  } catch (err) {
+    out(toBlackboardError(err).describe());
+    return 1;
   }
 }
 

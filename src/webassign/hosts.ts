@@ -12,7 +12,9 @@ export const WEBASSIGN_ORIGIN = 'https://www.webassign.net';
 export const FIGURE_HOST_SUFFIXES = ['.cloudfront.net'] as const;
 
 const LAUNCH_EXACT_HOSTS = ['gateway.cengage.com', 'auth.cengage.com'] as const;
-const LAUNCH_SUFFIXES = ['.cengage.com', '.cengage.info'] as const;
+// Blackboard's LTI 1.3 initiation can live on a shared Anthology host rather
+// than the tenant origin. The main HTTP client already trusts *.blackboard.com.
+const LAUNCH_SUFFIXES = ['.cengage.com', '.cengage.info', '.blackboard.com'] as const;
 
 function matches(host: string, exact: readonly string[], suffixes: readonly string[]): boolean {
   const lower = host.toLowerCase().replace(/^\./, '');

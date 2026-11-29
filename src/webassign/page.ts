@@ -538,7 +538,11 @@ export function parseAssignmentPage(html: string): WaPage {
     // cut <script> tags open, which is why MathJax config leaked into prompts.
     const contentAt = block.indexOf('studentQuestionContent');
     const contentStart = contentAt >= 0 ? block.indexOf('>', contentAt) + 1 : -1;
+    // WebAssign renders math as tiny images, and htmlToText turns each into an
+    // [embedded: url] marker. That noise was 41% of a real Step 4 prompt and is
+    // useless to a reader: the linear math text is already there.
     const promptText = htmlToText(contentStart > 0 ? block.slice(contentStart) : block)
+      .replace(/\[embedded:[^\]]*\]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     const prompt = promptText.slice(0, 4000);

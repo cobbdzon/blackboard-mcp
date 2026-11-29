@@ -1,0 +1,330 @@
+import { decodeEntities, htmlToText } from '../lib/extract.js';
+
+/**
+ * Extracts structure from a WebAssign assignment page.
+ *
+ * WebAssign renders questions server-side, so there is no API to call. The
+ * useful state lives in `data-*` JSON attributes and in answer box names.
+ * Everything here is deliberately total: a missing attribute yields null or
+ * an empty array rather than an exception, so a tenant change degrades a tool
+ * result instead of breaking the MCP server.
+ */
+
+export interface WaFigure {
+  caption?: string;
+  imageUrl?: string;
+}
+
+export interface WaPart {
+  questionId: string;
+  position: number;
+  box: number;
+  answerBoxId: string;
+  kind: 'response' | 'choice';
+  attemptsUsed: number | null;
+  attemptsMax: number | null;
+  attemptsRemaining: number | null;
+  exhausted: boolean;
+  scoreState?: string;
+  score?: number;
+  possible?: number;
+  savedAnswer?: string;
+  figure?: WaFigure;
+}
+
+export interface WaQuestion {
+  questionId: string;
+  position: number;
+  code?: string;
+  points?: number;
+  possible?: number;
+  attemptsUsed: number | null;
+  attemptsMax: number | null;
+  exhausted: boolean;
+  title: string;
+  prompt: string;
+  parts: WaPart[];
+}
+
+export interface WaPage {
+  title: string;
+  deploymentId?: string;
+  sectionId?: string;
+  userId?: string;
+  csrfToken?: string;
+  stamp?: string;
+  dueDate?: string;
+  totalScore?: number;
+  totalPossible?: number;
+  questions: WaQuestion[];
+}
+
+interface AttemptCounts {
+  used: number | null;
+  max: number | null;
+}
+
+function firstAttr(tag: string, name: string): string | undefined {
+  const value = new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, 'i').exec(tag)?.[1];
+  return value === undefined ? undefined : decodeEntities(value);
+}
+
+function parseFraction(value: unknown): AttemptCounts {
+  if (typeof value !== 'string') return { used: null, max: null };
+  const match = /^(\d+)\s*\/\s*(\d+)$/.exec(value.trim());
+  if (!match) return { used: null, max: null };
+  return { used: Number(match[1]), max: Number(match[2]) };
+}
+
+function countsOf(used: number | null, max: number | null): Pick<WaPart, 'attemptsUsed' | 'attemptsMax' | 'attemptsRemaining' | 'exhausted'> {
+  return {
+    attemptsUsed: used,
+    attemptsMax: max,
+    attemptsRemaining: used === null || max === null ? null : Math.max(0, max - used),
+    exhausted: used !== null && max !== null && used >= max,
+  };
+}
+
+/** Decodes an escaped JSON blob from a `data-*` attribute. */
+function jsonAttr(raw: string | undefined): Record<string, unknown> | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(decodeEntities(raw));
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function attrBothQuotes(name: string): RegExp {
+  return new RegExp(`\\b${name}\\s*=\\s*(['"])([\\s\\S]*?)\\1`, 'i');
+}
+
+function dataAttr(name: string, html: string): string | undefined {
+  return attrBothQuotes(name).exec(html)?.[2];
+}
+
+function numberOrUndefined(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value
+    : typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))
+      ? Number(value)
+      : undefined;
+}
+
+/** All saved answers, keyed by question/position/box. */
+function savedAnswers(html: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const re = /<input\b[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html)) !== null) {
+    const name = firstAttr(match[0], 'name');
+    if (!name) continue;
+    const field = /^(?:RA|RC)_(\d+)_(\d+)_(\d+)_(\d+)$/.exec(name);
+    if (!field) continue;
+    const value = firstAttr(match[0], 'value') ?? '';
+    if (value) out.set(`${field[1]}_${field[2]}_${field[3]}`, value);
+  }
+  return out;
+}
+
+function figuresOf(html: string): WaFigure[] {
+  const out: WaFigure[] = [];
+  const re = /<figure\b([^>]*)>([\s\S]*?)<\/figure>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html)) !== null) {
+    const attrs = match[1] ?? '';
+    const inner = match[2] ?? '';
+    const id = /\baria-describedby\s*=\s*["']([^"']+)["']/i.exec(attrs)?.[1];
+    const imageUrl = /<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/i.exec(inner)?.[1];
+    let caption: string | undefined;
+    if (id) {
+      const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const capRe = new RegExp(
+        `<figcaption\\b[^>]*\\bid\\s*=\\s*["']${escaped}["'][\\s\\S]*?<div\\s+class\\s*=\\s*["'][^"']*desc[^"']*["'][\\s\\S]*?>([\\s\\S]*?)<\\/div>`,
+        'i',
+      );
+      const text = capRe.exec(inner)?.[1];
+      if (text) caption = htmlToText(text).replace(/\s+/g, ' ').trim() || undefined;
+    }
+    if (caption || imageUrl) out.push({ caption, imageUrl });
+  }
+  return out;
+}
+
+/** Reads the per-question, per-part attempt counters. */
+export function parseAttempts(html: string): Array<{
+  questionId: string;
+  position: number;
+  used: number | null;
+  max: number | null;
+  exhausted: boolean;
+  parts: Array<{ box: number; used: number | null; max: number | null; exhausted: boolean; state?: string }>;
+}> {
+  return parseAssignmentPage(html).questions.map((q) => ({
+    questionId: q.questionId,
+    position: q.position,
+    used: q.attemptsUsed,
+    max: q.attemptsMax,
+    exhausted: q.exhausted,
+    parts: q.parts.map((p) => ({
+      box: p.box,
+      used: p.attemptsUsed,
+      max: p.attemptsMax,
+      exhausted: p.exhausted,
+      state: p.scoreState,
+    })),
+  }));
+}
+
+/** The start token for a sequential tutorial, when the page exposes one. */
+export function extractNextStep(html: string): string | undefined {
+  return /tutorialStart\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)/.exec(html)?.[2];
+}
+
+/** Parses the whole assignment page into a structured, bounded result. */
+export function parseAssignmentPage(html: string): WaPage {
+  const empty: WaPage = { title: '', questions: [] };
+  if (typeof html !== 'string' || html.length === 0) return empty;
+
+  const title = decodeEntities(/<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const ayt = jsonAttr(dataAttr('data-ayt', html));
+  const deploymentFromBody = /name=['"]deployment['"][^>]*value=['"](\d+)['"]/.exec(html)?.[1];
+  const userFromBody = /name=['"]user['"][^>]*value=['"](\d+)['"]/.exec(html)?.[1];
+
+  const csrfFromInput =
+    /<input\b[^>]*\bname\s*=\s*["']CSRFToken["'][^>]*\bvalue\s*=\s*["']([^"']*)["']/i.exec(html)?.[1] ??
+    /<input\b[^>]*\bvalue\s*=\s*["']([^"']*)["'][^>]*\bname\s*=\s*["']CSRFToken["']/i.exec(html)?.[1];
+  const csrfFromMeta =
+    /<meta\b[^>]*\bname\s*=\s*["']X-CSRF-TOKEN["'][^>]*\bcontent\s*=\s*["']([^"']*)["']/i.exec(html)?.[1] ??
+    /<meta\b[^>]*\bhttp-equiv\s*=\s*["']X-CSRF-TOKEN["'][^>]*\bcontent\s*=\s*["']([^"']*)["']/i.exec(html)?.[1];
+
+  const page: WaPage = {
+    title,
+    deploymentId:
+      (typeof ayt?.deploymentId === 'string' ? ayt.deploymentId : undefined) ?? deploymentFromBody,
+    sectionId:
+      ayt?.sectionId === undefined ? undefined : String(ayt.sectionId),
+    userId:
+      (typeof ayt?.studentId === 'string' ? ayt.studentId : undefined) ?? userFromBody,
+    csrfToken: csrfFromInput ? decodeEntities(csrfFromInput) : csrfFromMeta ? decodeEntities(csrfFromMeta) : undefined,
+    stamp: /<input\b[^>]*\bid\s*=\s*["']stamp["'][^>]*\bvalue\s*=\s*["']([^"']*)["']/i.exec(html)?.[1],
+    questions: [],
+  };
+
+  const answers = savedAnswers(html);
+  const questionRe = /<div\b[^>]*id\s*=\s*['"]question(\d+)_(\d+)['"][^>]*>/gi;
+  const starts: Array<{ questionId: string; position: number; start: number }> = [];
+  let startMatch: RegExpExecArray | null;
+  while ((startMatch = questionRe.exec(html)) !== null) {
+    starts.push({
+      questionId: startMatch[1]!,
+      position: Number(startMatch[2]!),
+      start: startMatch.index ?? 0,
+    });
+  }
+
+  for (let i = 0; i < starts.length; i += 1) {
+    const { questionId, position, start } = starts[i]!;
+    const end = i + 1 < starts.length ? starts[i + 1]!.start : html.length;
+    const block = html.slice(start, end);
+    const display = jsonAttr(dataAttr('data-question-Display', block));
+    const summary = display?.summary && typeof display.summary === 'object'
+      ? (display.summary as Record<string, unknown>)
+      : undefined;
+    const summaryParts = Array.isArray(summary?.parts) ? (summary.parts as Record<string, unknown>[]) : [];
+    const overall = parseFraction(display?.submissions);
+
+    const fieldRe = /<(?:input|select|textarea)\b[^>]*\bname\s*=\s*["']((?:RA|RC)_(\d+)_(\d+)_(\d+)_(\d+))["']/gi;
+    const seen = new Set<string>();
+    const parts: WaPart[] = [];
+    let fieldMatch: RegExpExecArray | null;
+    while ((fieldMatch = fieldRe.exec(block)) !== null) {
+      const name = fieldMatch[1]!;
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const qid = fieldMatch[2]!;
+      const pos = Number(fieldMatch[3]!);
+      const box = Number(fieldMatch[4]!);
+      if (qid !== questionId) continue;
+      // Answer boxes appear in DOM order, which matches summary.parts order.
+      const part = summaryParts[parts.length];
+      const used = numberOrUndefined(part?.submissions) ?? null;
+      const max = numberOrUndefined(part?.totalSubmissions) ?? overall.max;
+      const figure = figuresOf(block).find((f) => f.caption || f.imageUrl) ??
+        (parts.find((p) => p.figure)?.figure);
+      parts.push({
+        questionId,
+        position: pos,
+        box,
+        answerBoxId: fieldMatch[5]!,
+        kind: name.startsWith('RC_') ? 'choice' : 'response',
+        ...countsOf(used, max),
+        scoreState: typeof part?.scoreState === 'string' ? part.scoreState : undefined,
+        score: numberOrUndefined(part?.score),
+        possible: numberOrUndefined(part?.total),
+        savedAnswer: answers.get(`${qid}_${pos}_${box}`),
+        figure,
+      });
+    }
+
+    // A question sometimes exposes attempts but no answer inputs (finished
+    // or hidden questions). Keep the counters rather than dropping it.
+    if (parts.length === 0 && summaryParts.length > 0) {
+      summaryParts.forEach((part, box) => {
+        const used = numberOrUndefined(part.submissions) ?? null;
+        const max = numberOrUndefined(part.totalSubmissions) ?? overall.max;
+        parts.push({
+          questionId,
+          position,
+          box,
+          answerBoxId: '',
+          kind: 'response',
+          ...countsOf(used, max),
+          scoreState: typeof part.scoreState === 'string' ? part.scoreState : undefined,
+          score: numberOrUndefined(part.score),
+          possible: numberOrUndefined(part.total),
+          figure: figuresOf(block)[box],
+        });
+      });
+    }
+
+    const contentAt = block.indexOf('studentQuestionContent');
+    const contentStart = contentAt >= 0 ? block.indexOf('>', contentAt) + 1 : -1;
+    const promptSource = contentStart > 0 ? block.slice(contentStart, contentStart + 6000) : block;
+    const prompt = htmlToText(promptSource).replace(/\s+/g, ' ').trim().slice(0, 4000);
+
+    page.questions.push({
+      questionId,
+      position,
+      code: typeof display?.code === 'string' ? display.code : undefined,
+      points: numberOrUndefined(display?.score),
+      possible: numberOrUndefined(display?.total),
+      ...countsOf(overall.used, overall.max),
+      title: `Question ${position}${typeof display?.code === 'string' ? ` · ${display.code}` : ''}`,
+      prompt,
+      parts,
+    });
+  }
+
+  const totals = jsonAttr(dataAttr('data-assignment-Display', html));
+  page.totalScore = numberOrUndefined(totals?.score) ?? numberOrUndefined(summaryOf(html)?.score);
+  page.totalPossible = numberOrUndefined(totals?.total) ?? numberOrUndefined(summaryOf(html)?.total);
+  page.dueDate =
+    (typeof ayt?.due_date === 'string' ? ayt.due_date : undefined) ??
+    /name=['"]due_date['"][^>]*value=['"]([^'"]+)['"]/.exec(html)?.[1];
+
+  return page;
+}
+
+/** Last-resort totals from the first question's summary. */
+function summaryOf(html: string): Record<string, unknown> | undefined {
+  const display = jsonAttr(dataAttr('data-question-Display', html));
+  const summary = display?.summary;
+  if (!summary || typeof summary !== 'object') return undefined;
+  const total = (summary as Record<string, unknown>).total;
+  return total && typeof total === 'object' ? (total as Record<string, unknown>) : undefined;
+}

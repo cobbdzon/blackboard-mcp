@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { BlackboardError } from '../lib/errors.js';
 import { WebAssignSession } from '../webassign/launch.js';
 import { parseAssignmentPage, extractNextStep, type WaPage, type WaPart, type WaQuestion } from '../webassign/page.js';
-import { advanceTutorial, answerEntry, autosave, submitAnswer } from '../webassign/client.js';
+import { advanceTutorial, answerEntry, assertAttemptsAvailable, autosave, submitAnswer } from '../webassign/client.js';
 import { assertWritesEnabled, getClient, guard, text, table, relativeDue } from './helpers.js';
 
 interface AssignmentArgs {
@@ -36,7 +36,7 @@ async function loadAssignment(args: AssignmentArgs): Promise<LoadedAssignment> {
   });
 }
 
-function findQuestion(page: WaPage, codeOrId: string): WaQuestion {
+export function findQuestion(page: WaPage, codeOrId: string): WaQuestion {
   const wanted = codeOrId.trim();
   const found = page.questions.find(
     (q) => q.questionId === wanted || q.code === wanted || q.code?.endsWith(wanted),
@@ -382,20 +382,7 @@ export function registerWebAssignTools(server: McpServer): void {
 
       const { wa, page, html } = await loadAssignment(args);
       const { question, part } = findPart(page, args.questionCodeOrId, args.box);
-      const used = part.attemptsUsed;
-      const max = part.attemptsMax;
-      if (used !== null && max !== null) {
-        if (used >= max) {
-          throw new BlackboardError('FORBIDDEN', `No attempts remain on box ${part.box} of ${question.code ?? question.questionId}.`, {
-            hint: 'Nothing was submitted. Check wa_attempts; this part is exhausted.',
-          });
-        }
-        if (max - used === 1 && args.acknowledgeLastAttempt !== true) {
-          throw new BlackboardError('FORBIDDEN', `This is the last attempt on box ${part.box} of ${question.code ?? question.questionId}.`, {
-            hint: 'Tell the user this is their final attempt. If they still want to spend it, pass acknowledgeLastAttempt: true along with confirm: true.',
-          });
-        }
-      }
+      assertAttemptsAvailable(part, args.acknowledgeLastAttempt === true);
 
       const isTutorial = /\.SA$/.test(question.code ?? '') || extractNextStep(html) !== undefined;
       const returnedHtml = await submitAnswer(

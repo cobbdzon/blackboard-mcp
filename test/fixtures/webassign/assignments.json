@@ -1,0 +1,26 @@
+{
+  "content": null,
+  "data": {
+    "currentAssignments": [
+      {
+        "assignmentId": 24000011,
+        "id": "41113044",
+        "name": "DE 2.1 Homework",
+        "due": "2026-11-30T23:50+0800",
+        "score": { "percentage": "100.0", "score": 100, "total": "100" },
+        "isExcused": 0,
+        "restrictions": { "conditional": true }
+      },
+      {
+        "assignmentId": 24953066,
+        "id": "41113051",
+        "name": "DE 2.2 Homework",
+        "due": "2026-12-06T23:59+0800",
+        "score": { "percentage": "0.0", "score": "NS", "total": 100 },
+        "isExcused": 0,
+        "restrictions": { "conditional": true, "dependent": true }
+      }
+    ],
+    "pastAssignments": []
+  }
+}

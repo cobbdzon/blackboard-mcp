@@ -29,6 +29,28 @@ function assertWrites(wa: WebAssignSession): void {
   }
 }
 
+/**
+ * The attempts gate. Kept pure so it can be tested without a live WebAssign
+ * session: a tool must never spend an attempt it has not warned about.
+ */
+export function assertAttemptsAvailable(
+  part: { questionId: string; box: number; attemptsUsed: number | null; attemptsMax: number | null },
+  acknowledgeLastAttempt = false,
+): void {
+  const { attemptsUsed: used, attemptsMax: max, box, questionId } = part;
+  if (used === null || max === null) return;
+  if (used >= max) {
+    throw new BlackboardError('FORBIDDEN', `No attempts remain on box ${box} of ${questionId}.`, {
+      hint: 'Nothing was submitted. Check wa_attempts; this part is exhausted.',
+    });
+  }
+  if (max - used === 1 && !acknowledgeLastAttempt) {
+    throw new BlackboardError('FORBIDDEN', `This is the last attempt on box ${box} of ${questionId}.`, {
+      hint: 'Tell the user this is their final attempt. If they still want to spend it, pass acknowledgeLastAttempt: true along with confirm: true.',
+    });
+  }
+}
+
 function requireToken(value: string | undefined, what: string): string {
   if (!value) {
     throw new BlackboardError('SESSION_EXPIRED', `WebAssign page has no ${what}.`, {

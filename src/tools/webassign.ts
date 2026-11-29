@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { BlackboardError } from '../lib/errors.js';
-import { WebAssignSession } from '../webassign/launch.js';
+import { WebAssignSession, type WebAssignLaunch } from '../webassign/launch.js';
 import { parseAssignmentPage, extractNextStep, type WaPage, type WaPart, type WaQuestion } from '../webassign/page.js';
 import { advanceTutorial, answerEntry, assertAttemptsAvailable, autosave, submitAnswer } from '../webassign/client.js';
 import { assertWritesEnabled, getClient, guard, text, table, relativeDue } from './helpers.js';
@@ -13,6 +13,7 @@ interface AssignmentArgs {
 
 interface LoadedAssignment {
   wa: WebAssignSession;
+  launch: WebAssignLaunch;
   page: WaPage;
   html: string;
 }
@@ -26,10 +27,22 @@ async function loadAssignment(args: AssignmentArgs): Promise<LoadedAssignment> {
   const wa = WebAssignSession.forClient(client);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const launch = await wa.open(args.contentId, args.courseId);
-    const html = await wa.html(launch.assignmentUrl);
+    let html: string;
+    try {
+      html = await wa.html(launch.assignmentUrl);
+    } catch (err) {
+      if (attempt === 0 && err instanceof BlackboardError && err.code === 'SESSION_EXPIRED') {
+        wa.invalidate(args.contentId, args.courseId);
+        continue;
+      }
+      throw err;
+    }
     const page = parseAssignmentPage(html);
-    if (page.questions.length > 0) return { wa, page, html };
-    if (attempt === 0) wa.invalidate();
+    if (page.questions.length > 0) return { wa, launch, page, html };
+    if (attempt === 0) {
+      wa.invalidate(args.contentId, args.courseId);
+      continue;
+    }
   }
   throw new BlackboardError('SESSION_EXPIRED', 'WebAssign did not return a readable assignment page.', {
     hint: 'Sign in to WebAssign in your browser, then run `blackboard-mcp auth login` and retry.',
@@ -122,8 +135,7 @@ export function registerWebAssignTools(server: McpServer): void {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     guard('wa_list_assignments', async (args) => {
-      const { wa } = await loadAssignment(args);
-      const launch = wa.launch!;
+      const { wa, launch } = await loadAssignment(args);
       if (!launch.sectionId) {
         throw new BlackboardError('UNSUPPORTED', 'This WebAssign page does not expose a section id.', {
           hint: 'Open the item in a browser and re-run `blackboard-mcp auth login`.',
@@ -288,14 +300,14 @@ export function registerWebAssignTools(server: McpServer): void {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     guard('wa_session_status', async (args) => {
-      const { wa } = await loadAssignment(args);
+      const { wa, launch } = await loadAssignment(args);
       const seconds = await wa.secondsRemaining();
       return text(
         [
           '# WebAssign session',
           '',
           table([
-            { field: 'deployment', value: wa.launch?.deploymentId },
+            { field: 'deployment', value: launch.deploymentId },
             { field: 'secondsRemaining', value: seconds },
             { field: 'minuteRemaining', value: (seconds / 60).toFixed(1) },
             { field: 'status', value: seconds < 120 ? 'expiring soon' : seconds === 0 ? 'expired' : 'live' },
@@ -327,11 +339,11 @@ export function registerWebAssignTools(server: McpServer): void {
     guard('wa_save_answer', async (args) => {
       const client = await getClient();
       assertWritesEnabled(client.config.allowWrites);
-      const { wa, page } = await loadAssignment(args);
+      const { wa, launch, page } = await loadAssignment(args);
       const { question, part } = findPart(page, args.questionCodeOrId, args.box);
       const result = await autosave(
         wa,
-        wa.launch!,
+        launch,
         page.csrfToken,
         page.userId ?? '',
         answerEntry(question.questionId, part.position, part.box, args.answer),
@@ -380,14 +392,14 @@ export function registerWebAssignTools(server: McpServer): void {
         });
       }
 
-      const { wa, page, html } = await loadAssignment(args);
+      const { wa, launch, page, html } = await loadAssignment(args);
       const { question, part } = findPart(page, args.questionCodeOrId, args.box);
       assertAttemptsAvailable(part, args.acknowledgeLastAttempt === true);
 
       const isTutorial = /\.SA$/.test(question.code ?? '') || extractNextStep(html) !== undefined;
       const returnedHtml = await submitAnswer(
         wa,
-        wa.launch!,
+        launch,
         page.csrfToken,
         answerEntry(question.questionId, part.position, part.box, args.answer),
         page.stamp,
@@ -446,7 +458,7 @@ export function registerWebAssignTools(server: McpServer): void {
         });
       }
 
-      const { wa, page, html } = await loadAssignment(args);
+      const { wa, launch, page, html } = await loadAssignment(args);
       const question = findQuestion(page, args.questionCodeOrId);
       const nextStep = extractNextStep(html);
       if (!nextStep || !nextStep.startsWith(`${question.questionId}_`)) {
@@ -455,7 +467,7 @@ export function registerWebAssignTools(server: McpServer): void {
         });
       }
       const after = parseAssignmentPage(
-        await advanceTutorial(wa, wa.launch!, page.csrfToken, nextStep, page.stamp),
+        await advanceTutorial(wa, launch, page.csrfToken, nextStep, page.stamp),
       );
       return text(
         [

@@ -108,6 +108,14 @@ function hopError(hops: LaunchHop[], message: string, detail?: string): Blackboa
 }
 
 /**
+ * WebAssign bounces an expired session to one of these paths. Because requests
+ * use `redirect: 'manual'`, that arrives as a 3xx rather than a sign-in page.
+ */
+export function isWebAssignLoginRedirect(location: string): boolean {
+  return /\/wa-auth\/|\/oauth2\/login|\/setLoginContext|\/login\?/i.test(location);
+}
+
+/**
  * One WebAssign session per Blackboard client. It shares the client's cookie
  * jar, so cookies captured on each hop are persisted with the Blackboard
  * session and survive a server restart.
@@ -370,12 +378,25 @@ export class WebAssignSession {
     for (const raw of res.headers.getSetCookie?.() ?? []) {
       await this.jar.setCookie(raw, url.toString(), { ignoreError: true });
     }
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location') ?? '';
+      if (isWebAssignLoginRedirect(location)) {
+        throw new BlackboardError('SESSION_EXPIRED', 'The WebAssign session has expired.', {
+          hint: 'Run the tool again: it re-launches automatically. If it keeps failing, run `blackboard-mcp auth login`.',
+        });
+      }
+    }
     return res;
   }
 
   async html(pathOrUrl: string): Promise<string> {
     this.requireLaunch();
     const res = await this.request(pathOrUrl);
+    if (res.status === 401 || res.status === 403) {
+      throw new BlackboardError('SESSION_EXPIRED', 'The WebAssign session has expired.', {
+        hint: 'Run the tool again: it re-launches automatically. If it keeps failing, run `blackboard-mcp auth login`.',
+      });
+    }
     if (!res.ok) {
       throw new BlackboardError('UPSTREAM', `WebAssign returned HTTP ${res.status} for ${pathOrUrl}.`, {
         status: res.status,

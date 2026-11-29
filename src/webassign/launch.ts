@@ -113,8 +113,15 @@ function hopError(hops: LaunchHop[], message: string, detail?: string): Blackboa
  * session and survive a server restart.
  */
 export class WebAssignSession {
-  private launchInfo: WebAssignLaunch | undefined;
-  private launching: Promise<WebAssignLaunch> | undefined;
+  /** Launches cached per assignment. Switching assignments must re-launch. */
+  private launches = new Map<string, WebAssignLaunch>();
+  private launching = new Map<string, Promise<WebAssignLaunch>>();
+  /** Most recently opened launch, for code that reads it after open(). */
+  private lastLaunch: WebAssignLaunch | undefined;
+
+  private static key(contentId: string, courseId: string): string {
+    return `${courseId}:${contentId}`;
+  }
 
   constructor(readonly client: BlackboardClient) {}
 
@@ -136,13 +143,25 @@ export class WebAssignSession {
   }
 
   get launch(): WebAssignLaunch | undefined {
-    return this.launchInfo;
+    return this.lastLaunch;
   }
 
-  /** Discard the cached launch, e.g. after a session expiry. */
-  invalidate(): void {
-    this.launchInfo = undefined;
-    this.launching = undefined;
+  /**
+   * Discard a cached launch. With arguments, only that assignment is dropped;
+   * without, everything is. Callers pass the assignment after a session expiry.
+   */
+  invalidate(contentId?: string, courseId?: string): void {
+    if (contentId && courseId) {
+      const key = WebAssignSession.key(contentId, courseId);
+      const removed = this.launches.get(key);
+      this.launches.delete(key);
+      this.launching.delete(key);
+      if (removed && this.lastLaunch === removed) this.lastLaunch = undefined;
+      return;
+    }
+    this.launches.clear();
+    this.launching.clear();
+    this.lastLaunch = undefined;
   }
 
   private assertAllowed(url: URL, allowCengage: boolean): void {
@@ -157,17 +176,27 @@ export class WebAssignSession {
 
   /** Walks the LTI chain and leaves the jar with a live WebAssign session. */
   async open(contentId: string, courseId: string): Promise<WebAssignLaunch> {
-    if (this.launchInfo) return this.launchInfo;
-    if (this.launching) return this.launching;
-    this.launching = this.doOpen(contentId, courseId);
-    try {
-      return await this.launching;
-    } finally {
-      this.launching = undefined;
-    }
+    const key = WebAssignSession.key(contentId, courseId);
+    const cached = this.launches.get(key);
+    if (cached) return cached;
+
+    const inFlight = this.launching.get(key);
+    if (inFlight) return inFlight;
+
+    const pending = this.doOpen(contentId, courseId)
+      .then((launch) => {
+        this.launches.set(key, launch);
+        this.lastLaunch = launch;
+        return launch;
+      })
+      .finally(() => {
+        this.launching.delete(key);
+      });
+    this.launching.set(key, pending);
+    return pending;
   }
 
-  private async doOpen(contentId: string, courseId: string): Promise<WebAssignLaunch> {
+  protected async doOpen(contentId: string, courseId: string): Promise<WebAssignLaunch> {
     const item = await this.client.http.json<BbContent>({
       path: expand('content', { courseId, contentId }),
     });
@@ -285,7 +314,7 @@ export class WebAssignSession {
 
     // Some layouts omit data-ayt; the launch URL still carries the section id.
     const courseKey = /WA-production-(\d+)/.exec(hops.map((h) => h.url).join(' '))?.[1];
-    this.launchInfo = {
+    const launch: WebAssignLaunch = {
       deploymentId: dep,
       assignmentUrl: url,
       sectionId: sectionId || courseKey || '',
@@ -294,16 +323,16 @@ export class WebAssignSession {
     };
     await this.client.http.session.persist();
     log.info('WebAssign LTI launch completed', { dep, hops: hops.length });
-    return this.launchInfo;
+    return launch;
   }
 
   private requireLaunch(): WebAssignLaunch {
-    if (!this.launchInfo) {
+    if (!this.lastLaunch) {
       throw new BlackboardError('BAD_INPUT', 'WebAssign has not been launched yet.', {
         hint: 'Call wa_launch with a courseId and contentId first.',
       });
     }
-    return this.launchInfo;
+    return this.lastLaunch;
   }
 
   /** A raw request to an allowlisted host, with the correct cookies per hop. */

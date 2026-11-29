@@ -228,7 +228,10 @@ export function registerWebAssignTools(server: McpServer): void {
               kind: p.kind,
               attempts: attemptText(p.attemptsUsed, p.attemptsMax),
               state: p.scoreState ?? '',
+              mark: p.mark ?? '',
+              enabled: p.enabled === false ? 'off' : '',
               saved: p.savedAnswer ? p.savedAnswer.slice(0, 120) : '',
+              hint: p.hint ? p.hint.slice(0, 200) : '',
               figure: p.figure?.caption ? p.figure.caption.slice(0, 300) : p.figure?.imageUrl ?? '',
             })),
           ),
@@ -430,8 +433,13 @@ export function registerWebAssignTools(server: McpServer): void {
             { field: 'remaining', value: afterPart?.attemptsRemaining ?? 'unknown' },
             { field: 'score', value: afterPart?.score === undefined ? undefined : `${afterPart.score}/${afterPart.possible ?? '?'}` },
             { field: 'state', value: afterPart?.scoreState },
+            { field: 'mark', value: afterPart?.mark },
+            { field: 'hint', value: afterPart?.hint },
           ]),
           '',
+          ...(afterPart?.mark === 'incorrect' || afterPart?.mark === 'partial'
+            ? ['The grader marked this answer wrong. Read the hint above before retrying; a retry costs another attempt.', '']
+            : []),
           changed
             ? '_The returned page shows the attempt was consumed. Check wa_attempts before any further submission._'
             : '_WebAssign did not show a changed attempt count. Treat this as unconfirmed and check wa_attempts before retrying; do not submit again blindly._',

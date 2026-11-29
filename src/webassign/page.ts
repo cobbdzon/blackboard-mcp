@@ -29,6 +29,12 @@ export interface WaPart {
   score?: number;
   possible?: number;
   savedAnswer?: string;
+  /** How WebAssign marked the last submission on this box. */
+  mark?: 'correct' | 'incorrect' | 'partial' | 'calculation' | 'feedback' | 'unknown';
+  /** Grader feedback shown under the box, e.g. "Check which variable(s)...". */
+  hint?: string;
+  /** False when the box is present but not accepting input. */
+  enabled?: boolean;
   figure?: WaFigure;
 }
 
@@ -149,6 +155,70 @@ function figuresOf(html: string): WaFigure[] {
       if (text) caption = htmlToText(text).replace(/\s+/g, ' ').trim() || undefined;
     }
     if (caption || imageUrl) out.push({ caption, imageUrl });
+  }
+  return out;
+}
+
+type WaMark = WaPart['mark'];
+
+const MARK_CLASSES: Array<[string, WaMark]> = [
+  ['mCorrect', 'correct'],
+  ['mIncorrect', 'incorrect'],
+  ['mPartial', 'partial'],
+  ['mCalculation', 'calculation'],
+  ['mFeedback', 'feedback'],
+];
+
+function markOf(className: string): WaMark {
+  for (const [needle, value] of MARK_CLASSES) {
+    if (className.includes(needle)) return value;
+  }
+  return className.includes('waMark') ? 'unknown' : undefined;
+}
+
+interface BoxMark {
+  mark?: WaMark;
+  hint?: string;
+}
+
+/**
+ * Per-box mark and hint. The mark span's id carries the full field name, so
+ * attribution is exact; the hint is read from the window between this mark and
+ * the next one, which is where WebAssign renders it.
+ */
+function boxMarks(block: string): Map<string, BoxMark> {
+  const out = new Map<string, BoxMark>();
+  const spanRe = /<span\b[^>]*\bid\s*=\s*["'](R[A-Z]_\d+_\d+_\d+_\d+)_mark["'][^>]*>/gi;
+  const spans: Array<{ field: string; index: number; className: string }> = [];
+
+  let match: RegExpExecArray | null;
+  while ((match = spanRe.exec(block)) !== null) {
+    spans.push({
+      field: match[1]!,
+      index: match.index ?? 0,
+      className: /\bclass\s*=\s*["']([^"']*)["']/i.exec(match[0])?.[1] ?? '',
+    });
+  }
+
+  spans.forEach((span, i) => {
+    const end = i + 1 < spans.length ? spans[i + 1]!.index : block.length;
+    const window = block.slice(span.index, end);
+    const hintRaw =
+      /<div\b[^>]*class\s*=\s*["'][^"']*contenthint-text[^"']*["'][^>]*>([\s\S]*?)<\/div>/i.exec(window)?.[1];
+    const hint = hintRaw ? htmlToText(hintRaw).replace(/\s+/g, ' ').trim() || undefined : undefined;
+    out.set(span.field, { mark: markOf(span.className), hint });
+  });
+
+  return out;
+}
+
+/** Per-box enabled flag, from the `enabled_<field>` hidden inputs. */
+function enabledBoxes(block: string): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  const re = /<input\b[^>]*\bname\s*=\s*["']enabled_(R[A-Z]_\d+_\d+_\d+_\d+)["'][^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(block)) !== null) {
+    out.set(match[1]!, (firstAttr(match[0], 'value') ?? '1') !== '0');
   }
   return out;
 }
@@ -371,10 +441,14 @@ export function parseAssignmentPage(html: string): WaPage {
 
     const boxes = [...declared.keys()].sort((a, b) => a - b);
     const table = partTable(block, questionId);
+    const marks = boxMarks(block);
+    const enabled = enabledBoxes(block);
     const figures = figuresOf(block);
 
     const parts: WaPart[] = boxes.map((box, index) => {
       const info = declared.get(box)!;
+      const fieldName = `${info.prefix}_${questionId}_${info.position}_${box}_${info.answerBoxId}`;
+      const markInfo = marks.get(fieldName);
       // summary.parts is one entry per box, in box order, so look it up by the
       // box's position in the sorted box list rather than by discovery order.
       const summaryPart = summaryParts.length === boxes.length ? summaryParts[index] : undefined;
@@ -394,6 +468,9 @@ export function parseAssignmentPage(html: string): WaPage {
         score: fromTable?.score ?? numberOrUndefined(summaryPart?.score),
         possible: fromTable?.possible ?? numberOrUndefined(summaryPart?.total),
         savedAnswer: answers.get(`${questionId}_${info.position}_${box}`),
+        mark: markInfo?.mark,
+        hint: markInfo?.hint,
+        enabled: enabled.get(fieldName),
         figure: figures[index],
       };
     });

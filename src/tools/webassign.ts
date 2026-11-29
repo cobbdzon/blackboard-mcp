@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { BlackboardError } from '../lib/errors.js';
 import { WebAssignSession, type WebAssignLaunch } from '../webassign/launch.js';
-import { parseAssignmentPage, extractTutorialTokens, type WaPage, type WaPart, type WaQuestion } from '../webassign/page.js';
+import { parseAssignmentPage, extractTutorialTokens, planTutorialStep, type WaPage, type WaPart, type WaQuestion } from '../webassign/page.js';
 import { advanceTutorial, answerEntry, assertAttemptsAvailable, autosave, submitAnswer } from '../webassign/client.js';
 import { assertWritesEnabled, getClient, guard, text, table, relativeDue } from './helpers.js';
 
@@ -571,6 +571,174 @@ export function registerWebAssignTools(server: McpServer): void {
           ]),
           '',
           '_Call wa_get_assignment to see the new step and its attempts._',
+        ].join('\n'),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'wa_tutorial_step',
+    {
+      title: 'Answer and advance one WebAssign tutorial step',
+      description:
+        'SUBMITS the supplied answers for the active tutorial boxes, verifies each was graded, then advances to the next step. Each submitted box consumes one attempt and cannot be undone. Refuses to advance while an enabled box is ungraded, because WebAssign forfeits ungraded parts on advance. Requires writes enabled AND confirm: true. Call with dryRun: true first to see exactly what it would do.',
+      inputSchema: {
+        courseId: z.string().describe('Blackboard course id, e.g. "_12345_1".'),
+        contentId: z.string().describe('Blackboard content id of the blti-link item.'),
+        questionCodeOrId: z.string().describe('Question code or question id of the tutorial.'),
+        answers: z
+          .array(z.object({ box: z.number().int(), answer: z.string().min(1) }))
+          .optional()
+          .describe('Answers to submit, one per active box.'),
+        nextStep: z.string().optional().describe('Tutorial step token. Required when more than one candidate exists.'),
+        dryRun: z.boolean().optional().describe('Report the plan without writing anything.'),
+        acknowledgeForfeit: z.boolean().optional().describe('Allow advancing over an ungraded box, losing its credit.'),
+        acknowledgeLastAttempt: z.boolean().optional().describe('Must be true to spend the final attempt on any box.'),
+        confirm: z.boolean().describe('Must be true for a real run.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    guard('wa_tutorial_step', async (args) => {
+      const client = await getClient();
+      assertWritesEnabled(client.config.allowWrites);
+      if (args.dryRun !== true && args.confirm !== true) {
+        throw new BlackboardError('BAD_INPUT', 'Tutorial step refused: confirm was not true.', {
+          hint: 'Run with dryRun: true to inspect the plan, then pass confirm: true when the user agrees to spend an attempt per box.',
+        });
+      }
+      if (args.acknowledgeLastAttempt !== undefined && args.acknowledgeLastAttempt !== true) {
+        throw new BlackboardError('BAD_INPUT', 'acknowledgeLastAttempt must be true when supplied.', {
+          hint: 'Either omit it, or pass true after telling the user this spends their final attempt.',
+        });
+      }
+
+      const { wa, launch, page, html } = await loadAssignment(args);
+      const question = findQuestion(page, args.questionCodeOrId);
+      const answers = args.answers ?? [];
+      let currentHtml = html;
+      let currentPage = page;
+      const plan = planTutorialStep(question, answers, extractTutorialTokens(currentHtml, question.questionId));
+
+      if (args.dryRun === true) {
+        return text(
+          [
+            `# Tutorial step plan (dry run): ${question.code ?? question.questionId}`,
+            '',
+            table(
+              plan.active.map((p) => ({
+                box: p.box,
+                kind: p.kind,
+                attempts: p.attempts,
+                mark: p.mark ?? '',
+                action: plan.submits.includes(p.box)
+                  ? 'submit'
+                  : plan.blocked.includes(p.box)
+                    ? 'BLOCKED'
+                    : 'already graded',
+                hint: p.hint ?? '',
+              })),
+            ),
+            '',
+            `Would submit boxes: ${plan.submits.join(', ') || '(none)'}`,
+            `Blocked boxes: ${plan.blocked.join(', ') || '(none)'}`,
+            `Step tokens: ${plan.nextSteps.join(', ') || '(none)'}`,
+            '',
+            '_Nothing was written._',
+          ].join('\n'),
+        );
+      }
+
+      if (plan.blocked.length > 0 && args.acknowledgeForfeit !== true) {
+        throw new BlackboardError('FORBIDDEN', `Box(es) ${plan.blocked.join(', ')} are ungraded.`, {
+          hint: 'Advancing now forfeits them permanently. Supply answers for those boxes, or pass acknowledgeForfeit: true to accept the loss.',
+        });
+      }
+
+      const results: Array<{ box: number; mark?: string; hint?: string; attempts: string }> = [];
+      for (const submitted of answers) {
+        const part = question.parts.find((p) => p.box === submitted.box);
+        if (!part) {
+          throw new BlackboardError('BAD_INPUT', `Question ${question.questionId} has no box ${submitted.box}.`, {
+            hint: `Available boxes: ${question.parts.map((p) => p.box).join(', ')}.`,
+          });
+        }
+        assertAttemptsAvailable(part, args.acknowledgeLastAttempt === true);
+        const returned = await submitAnswer(
+          wa,
+          launch,
+          currentPage.csrfToken,
+          answerEntry(question.questionId, part.position, part.box, submitted.answer),
+          currentPage.stamp,
+          true,
+        );
+        currentHtml = returned;
+        currentPage = parseAssignmentPage(returned);
+        const after = currentPage.questions
+          .find((q) => q.questionId === question.questionId)
+          ?.parts.find((p) => p.box === part.box);
+        results.push({
+          box: part.box,
+          mark: after?.mark,
+          hint: after?.hint,
+          attempts: `${after?.attemptsUsed ?? '-'}/${after?.attemptsMax ?? '-'}`,
+        });
+      }
+
+      // Verify before advancing. A submit that did not grade must stop the tool,
+      // because advancing would forfeit the part.
+      const refreshed = currentPage.questions.find((q) => q.questionId === question.questionId);
+      const stillUngraded = (refreshed?.parts ?? [])
+        .filter((p) => p.enabled !== false && !p.mark)
+        .map((p) => p.box);
+      if (stillUngraded.length > 0 && args.acknowledgeForfeit !== true) {
+        return text(
+          [
+            `# Stopped before advancing: ${question.code ?? question.questionId}`,
+            '',
+            table(results.map((r) => ({ box: r.box, mark: r.mark ?? 'no mark', hint: r.hint ?? '', attempts: r.attempts }))),
+            '',
+            `Ungraded after submitting: ${stillUngraded.join(', ')}. The step was NOT advanced.`,
+            '',
+            '_Read the hints above, then retry those boxes. Re-run with acknowledgeForfeit: true only if the user accepts losing them._',
+          ].join('\n'),
+        );
+      }
+
+      const tokens = extractTutorialTokens(currentHtml, question.questionId);
+      let nextStep = args.nextStep;
+      if (!nextStep) {
+        if (tokens.length === 1) {
+          nextStep = tokens[0]!.step;
+        } else if (tokens.length === 0) {
+          throw new BlackboardError('UNSUPPORTED', `No tutorial step to advance to for ${question.code ?? question.questionId}.`, {
+            hint: 'The answers were submitted. Re-read with wa_get_assignment; the next step may already be revealed.',
+          });
+        } else {
+          throw new BlackboardError('BAD_INPUT', `Question ${question.questionId} offers ${tokens.length} steps.`, {
+            hint: `Pass nextStep as one of: ${tokens.map((t) => t.step).join(', ')}.`,
+          });
+        }
+      }
+
+      const advancedHtml = await advanceTutorial(wa, launch, currentPage.csrfToken, nextStep, currentPage.stamp);
+      const advancedPage = parseAssignmentPage(advancedHtml);
+      const nextQuestion = advancedPage.questions.find((q) => q.questionId === question.questionId);
+
+      return text(
+        [
+          `# Tutorial advanced: ${question.code ?? question.questionId}`,
+          '',
+          '## Submitted',
+          table(results.map((r) => ({ box: r.box, mark: r.mark ?? 'unconfirmed', hint: r.hint ?? '', attempts: r.attempts }))),
+          '',
+          '## Next step',
+          table([
+            { field: 'token', value: nextStep },
+            { field: 'active boxes', value: (nextQuestion?.parts ?? []).filter((p) => p.enabled !== false).map((p) => p.box).join(', ') || undefined },
+            { field: 'new stamp', value: advancedPage.stamp },
+          ]),
+          '',
+          '_Call wa_get_assignment for the new step text before answering._',
         ].join('\n'),
       );
     }),

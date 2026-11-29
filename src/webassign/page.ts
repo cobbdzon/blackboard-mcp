@@ -351,6 +351,45 @@ export function extractNextStep(html: string, questionId?: string): string | und
   return tokens.length === 1 ? tokens[0]!.step : undefined;
 }
 
+export interface TutorialStepPlan {
+  /** Boxes currently accepting input. */
+  active: Array<{ box: number; kind: string; attempts: string; mark?: string; hint?: string }>;
+  /** Boxes that will be submitted, taken from the supplied answers. */
+  submits: number[];
+  /** Active, ungraded boxes with no answer. Advancing past these forfeits credit. */
+  blocked: number[];
+  /** Tutorial tokens available for this question. */
+  nextSteps: string[];
+}
+
+/**
+ * Pure plan for one tutorial step. Kept out of the tool so the forfeit guard can
+ * be tested without a live WebAssign session.
+ */
+export function planTutorialStep(
+  question: WaQuestion,
+  answers: Array<{ box: number; answer: string }>,
+  tokens: TutorialToken[],
+): TutorialStepPlan {
+  const activeParts = question.parts.filter((p) => p.enabled !== false);
+  const answerBoxes = new Set(answers.map((a) => a.box));
+
+  return {
+    active: activeParts.map((p) => ({
+      box: p.box,
+      kind: p.kind,
+      attempts: `${p.attemptsUsed ?? '-'}/${p.attemptsMax ?? '-'}`,
+      mark: p.mark,
+      hint: p.hint,
+    })),
+    submits: activeParts.filter((p) => answerBoxes.has(p.box)).map((p) => p.box),
+    // A box is done once the grader marked it. Anything else is forfeited by
+    // advancing.
+    blocked: activeParts.filter((p) => !p.mark && !answerBoxes.has(p.box)).map((p) => p.box),
+    nextSteps: tokens.map((t) => t.step),
+  };
+}
+
 /** Parses the whole assignment page into a structured, bounded result. */
 export function parseAssignmentPage(html: string): WaPage {
   const empty: WaPage = { title: '', questions: [] };

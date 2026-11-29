@@ -433,13 +433,17 @@ Read tools:
 | `wa_attempts` | Attempts used and remaining for every question part |
 | `wa_session_status` | Seconds left in the WebAssign session |
 
+Numeric answer boxes and math answer boxes are both listed. Attempts are read per box from WebAssign's part table, so a part that has never been answered reports `0/5` rather than inheriting another part's state.
+
 Write tools (all require `BLACKBOARD_MCP_ALLOW_WRITES=1`):
 
 | Tool | Purpose |
 |---|---|
 | `wa_save_answer` | Autosave an answer. **Does not consume an attempt** and can be overwritten |
 | `wa_submit_answer` | Grade one answer. Consumes an attempt; requires `confirm: true` |
-| `wa_advance_tutorial` | Move a sequential tutorial to its next step; requires `confirm: true` |
+| `wa_advance_tutorial` | Move a sequential tutorial to its next step; requires `confirm: true` and, when the page offers several steps, an explicit `nextStep` |
+
+Submitting an answer usually advances a tutorial by itself. `wa_advance_tutorial` only guesses the step when the page exposes exactly one candidate; otherwise `nextStep` is required and `wa_get_assignment` lists the candidates.
 
 `wa_submit_answer` refuses a part with no attempts left, and requires `acknowledgeLastAttempt: true` when only one remains. Always call `wa_attempts` first and get the user's explicit go-ahead before spending an attempt. Every tool echoes the attempts remaining after a submission; if WebAssign's response does not show an attempt being consumed, the result is reported as unconfirmed rather than successful.
 
@@ -626,6 +630,7 @@ pnpm inspect         # MCP Inspector against the built server
 - **Unofficial.** This uses an internal API with no stability guarantee. Blackboard may change it without notice, which is why HAR import exists.
 - **WebAssign writes are per question.** There is no "submit whole assignment" tool; WebAssign marks an assignment complete when its questions are answered or exhausted. Multiple-choice answer submission is not implemented.
 - **WebAssign sessions are short.** They expire roughly every half hour. The tools re-launch automatically, but that needs a live Blackboard session and the browser's Cengage cookies, imported with `auth login`.
+- **Tutorial skips need an explicit step.** When WebAssign offers several candidates the tool refuses to guess, because skipping the wrong step loses credit.
 
 ## Legal
 

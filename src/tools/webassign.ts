@@ -269,6 +269,9 @@ export function registerWebAssignTools(server: McpServer): void {
           ...(q.prompt.length > budget
             ? ['', `_Question text shortened to ${budget} characters. Call again with a larger maxChars to read the rest._`]
             : []),
+          ...(q.lastStep
+            ? ['', `### Last revealed step (${q.lastStep.index})`, '', q.lastStep.text.slice(0, budget)]
+            : []),
           '',
           table(
             q.parts.map((p) => ({

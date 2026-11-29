@@ -16,6 +16,30 @@ const MAX_PROMPT_CHARS = 60_000;
  * result instead of breaking the MCP server.
  */
 
+export interface WaStep {
+  index: number;
+  text: string;
+}
+
+/**
+ * Splits a tutorial prompt on its `Step N` headings.
+ *
+ * WebAssign only renders steps it has already revealed, so the highest index
+ * here is the most recently revealed step, not necessarily the active one.
+ */
+export function splitSteps(prompt: string): WaStep[] {
+  const heads: Array<{ index: number; at: number }> = [];
+  const re = /\bStep\s+(\d+)\b/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(prompt)) !== null) {
+    heads.push({ index: Number(match[1]), at: match.index });
+  }
+  return heads.map((head, i) => {
+    const end = i + 1 < heads.length ? heads[i + 1]!.at : prompt.length;
+    return { index: head.index, text: prompt.slice(head.at, end).trim() };
+  });
+}
+
 export interface WaFigure {
   caption?: string;
   imageUrl?: string;
@@ -55,6 +79,10 @@ export interface WaQuestion {
   exhausted: boolean;
   title: string;
   prompt: string;
+  /** Tutorial steps present in the page, in order. */
+  steps: WaStep[];
+  /** Highest revealed step, or undefined for a non-tutorial question. */
+  lastStep?: WaStep;
   parts: WaPart[];
 }
 
@@ -552,6 +580,7 @@ export function parseAssignmentPage(html: string): WaPage {
       .replace(/\s+/g, ' ')
       .trim();
     const prompt = promptText.slice(0, MAX_PROMPT_CHARS);
+    const steps = splitSteps(prompt);
 
     page.questions.push({
       questionId,
@@ -562,6 +591,8 @@ export function parseAssignmentPage(html: string): WaPage {
       ...countsOf(overall.used, overall.max),
       title: `Question ${position}${typeof display?.code === 'string' ? ` · ${display.code}` : ''}`,
       prompt,
+      steps,
+      lastStep: steps.length > 0 ? steps[steps.length - 1] : undefined,
       parts,
     });
   }

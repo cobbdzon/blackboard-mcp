@@ -1,5 +1,5 @@
 import { BlackboardClient } from '../client/index.js';
-import { toBlackboardError } from '../lib/errors.js';
+import { BlackboardError, toBlackboardError } from '../lib/errors.js';
 import { log } from '../lib/logger.js';
 
 /** The shape an MCP tool handler must return. */
@@ -13,6 +13,15 @@ export interface ToolResult {
 export const text = (body: string): ToolResult => ({
   content: [{ type: 'text', text: body }],
 });
+
+/** Writes are off by default; every write tool goes through this. */
+export function assertWritesEnabled(allowed: boolean): void {
+  if (!allowed) {
+    throw new BlackboardError('FORBIDDEN', 'Writes are disabled on this server.', {
+      hint: 'This server is read-only unless BLACKBOARD_MCP_ALLOW_WRITES=1 is set in its environment. Submitting coursework is deliberately opt-in.',
+    });
+  }
+}
 
 /**
  * Wraps a tool handler so every failure reaches the model as actionable text

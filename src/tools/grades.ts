@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { getClient, guard, text, table, when, clip, section, relativeDue } from './helpers.js';
+import { getClient, guard, text, table, when, clip, section, relativeDue, assertWritesEnabled } from './helpers.js';
 import {
   courseLabel, type BbGrade, type BbGradeColumn, type BbGradeSchema, type Paged,
 } from '../client/index.js';
@@ -51,15 +51,6 @@ function letterGrade(
   return undefined;
 }
 
-
-/** Writes are off by default; every write tool goes through this. */
-function assertWritesEnabled(allowed: boolean): void {
-  if (!allowed) {
-    throw new BlackboardError('FORBIDDEN', 'Writes are disabled on this server.', {
-      hint: 'This server is read-only unless BLACKBOARD_MCP_ALLOW_WRITES=1 is set in its environment. Submitting coursework is deliberately opt-in.',
-    });
-  }
-}
 
 export function registerGradeTools(server: McpServer): void {
   server.registerTool(

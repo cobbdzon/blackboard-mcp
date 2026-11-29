@@ -195,6 +195,15 @@ describe('webassign numeric boxes and per-box attempts', () => {
     assert.equal(q.parts[1]!.exhausted, true);
   });
 
+  test('saved numeric values are read from the text input', () => {
+    const html = `<div id="question7000001_0">
+      <div data-question-Display='{&quot;questionID&quot;:&quot;7000001&quot;}'></div>
+      <input type='text' name='RN_7000001_0_1_7000101' value='3' />
+    </div>`;
+    const parsed = parseAssignmentPage(html);
+    assert.equal(parsed.questions[0]!.parts[0]!.savedAnswer, '3');
+  });
+
   test('tutorial tokens are scoped to a question', () => {
     const all = extractTutorialTokens(fixture('tutorial-page.html'), '7000001');
     assert.deepEqual(all.map((t) => t.step), ['7000001_0_0_0', '7000001_0_0_2']);

@@ -120,10 +120,11 @@ function savedAnswers(html: string): Map<string, string> {
   while ((match = re.exec(html)) !== null) {
     const name = firstAttr(match[0], 'name');
     if (!name) continue;
-    const field = /^(?:RA|RC)_(\d+)_(\d+)_(\d+)_(\d+)$/.exec(name);
+    // RN_ boxes are plain text inputs and carry their saved value too.
+    const field = /^(R[A-Z])_(\d+)_(\d+)_(\d+)_(\d+)$/.exec(name);
     if (!field) continue;
     const value = firstAttr(match[0], 'value') ?? '';
-    if (value) out.set(`${field[1]}_${field[2]}_${field[3]}`, value);
+    if (value) out.set(`${field[2]}_${field[3]}_${field[4]}`, value);
   }
   return out;
 }

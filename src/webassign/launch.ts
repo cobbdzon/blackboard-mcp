@@ -172,6 +172,14 @@ export class WebAssignSession {
     this.lastLaunch = undefined;
   }
 
+  /** Every launch this session currently holds, for diagnostics. */
+  get cachedLaunches(): Array<{ courseId: string; contentId: string; launch: WebAssignLaunch }> {
+    return [...this.launches.entries()].map(([key, launch]) => {
+      const [courseId = '', contentId = ''] = key.split(':');
+      return { courseId, contentId, launch };
+    });
+  }
+
   private assertAllowed(url: URL, allowCengage: boolean): void {
     const bbHost = new URL(this.client.config.baseUrl).hostname;
     const host = url.hostname.toLowerCase();

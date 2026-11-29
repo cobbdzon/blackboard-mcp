@@ -315,6 +315,17 @@ export function registerWebAssignTools(server: McpServer): void {
     guard('wa_session_status', async (args) => {
       const { wa, launch } = await loadAssignment(args);
       const seconds = await wa.secondsRemaining();
+      const cached = wa.cachedLaunches;
+      const rows = cached.map((c) => ({
+        courseId: c.courseId,
+        contentId: c.contentId,
+        deployment: c.launch.deploymentId,
+        section: c.launch.sectionId || '',
+        requested: c.contentId === args.contentId ? 'yes' : '',
+      }));
+      const mismatch = cached.some(
+        (c) => c.contentId === args.contentId && c.launch.deploymentId !== launch.deploymentId,
+      );
       return text(
         [
           '# WebAssign session',
@@ -327,6 +338,10 @@ export function registerWebAssignTools(server: McpServer): void {
           ]),
           '',
           relativeDue(new Date(Date.now() + seconds * 1000).toISOString()) ? `Expires ${relativeDue(new Date(Date.now() + seconds * 1000).toISOString())}.` : '',
+          ...(rows.length > 1 ? ['', '## Cached launches', '', table(rows)] : []),
+          ...(mismatch
+            ? ['', '**Warning:** the cached deployment for this content differs from the one just opened. Call wa_launch again if the read looks wrong.']
+            : []),
           '',
           '_No attempt was consumed._',
         ].join('\n'),

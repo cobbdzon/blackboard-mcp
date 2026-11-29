@@ -126,9 +126,20 @@ export class WebAssignSession {
   private launching = new Map<string, Promise<WebAssignLaunch>>();
   /** Most recently opened launch, for code that reads it after open(). */
   private lastLaunch: WebAssignLaunch | undefined;
+  /** Serialises requests: WebAssign rotates CSRF tokens per write. */
+  private queue: Promise<unknown> = Promise.resolve();
 
   private static key(contentId: string, courseId: string): string {
     return `${courseId}:${contentId}`;
+  }
+
+  private serialise<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   constructor(readonly client: BlackboardClient) {}
@@ -360,41 +371,43 @@ export class WebAssignSession {
       headers?: Record<string, string>;
     } = {},
   ): Promise<Response> {
-    const url = new URL(
-      pathOrUrl.startsWith('/') ? `${WEBASSIGN_ORIGIN}${pathOrUrl}` : pathOrUrl,
-    );
-    this.assertAllowed(url, false);
-    const headers: Record<string, string> = {
-      'User-Agent': this.userAgent,
-      Accept: 'application/json, text/html;q=0.9, */*;q=0.8',
-      'Accept-Language': 'en-US,en;q=0.9',
-      Cookie: await this.jar.getCookieString(url.toString()),
-      ...init.headers,
-    };
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        method: init.method ?? 'GET',
-        headers,
-        body: init.body,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(30_000),
-      });
-    } catch (err) {
-      throw new BlackboardError('NETWORK', `Could not reach ${url.hostname}.`, { cause: err });
-    }
-    for (const raw of res.headers.getSetCookie?.() ?? []) {
-      await this.jar.setCookie(raw, url.toString(), { ignoreError: true });
-    }
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get('location') ?? '';
-      if (isWebAssignLoginRedirect(location)) {
-        throw new BlackboardError('SESSION_EXPIRED', 'The WebAssign session has expired.', {
-          hint: 'Run the tool again: it re-launches automatically. If it keeps failing, run `blackboard-mcp auth login`.',
+    return this.serialise(async () => {
+      const url = new URL(
+        pathOrUrl.startsWith('/') ? `${WEBASSIGN_ORIGIN}${pathOrUrl}` : pathOrUrl,
+      );
+      this.assertAllowed(url, false);
+      const headers: Record<string, string> = {
+        'User-Agent': this.userAgent,
+        Accept: 'application/json, text/html;q=0.9, */*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        Cookie: await this.jar.getCookieString(url.toString()),
+        ...init.headers,
+      };
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: init.method ?? 'GET',
+          headers,
+          body: init.body,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(30_000),
         });
+      } catch (err) {
+        throw new BlackboardError('NETWORK', `Could not reach ${url.hostname}.`, { cause: err });
       }
-    }
-    return res;
+      for (const raw of res.headers.getSetCookie?.() ?? []) {
+        await this.jar.setCookie(raw, url.toString(), { ignoreError: true });
+      }
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location') ?? '';
+        if (isWebAssignLoginRedirect(location)) {
+          throw new BlackboardError('SESSION_EXPIRED', 'The WebAssign session has expired.', {
+            hint: 'Run the tool again: it re-launches automatically. If it keeps failing, run `blackboard-mcp auth login`.',
+          });
+        }
+      }
+      return res;
+    });
   }
 
   async html(pathOrUrl: string): Promise<string> {

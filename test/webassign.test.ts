@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CookieJar } from 'tough-cookie';
 
 import { parseAssignmentPage, parseAttempts, extractNextStep, extractTutorialTokens, planTutorialStep } from '../dist/webassign/page.js';
 import { parseLaunchForm, WebAssignSession, isWebAssignLoginRedirect } from '../dist/webassign/launch.js';
@@ -226,6 +227,30 @@ describe('webassign numeric boxes and per-box attempts', () => {
   test('an ambiguous tutorial is not guessed', () => {
     assert.equal(extractNextStep(fixture('tutorial-page.html'), '7000001'), undefined);
     assert.equal(extractNextStep(fixture('tutorial-page.html'), '7000002'), '7000002_0_0_0');
+  });
+
+  test('requests are serialised so two submits cannot race', async () => {
+    const realFetch = globalThis.fetch;
+    const order: string[] = [];
+    globalThis.fetch = (async (input: unknown) => {
+      const tag = String(input).includes('/a') ? 'a' : 'b';
+      order.push(`${tag}-start`);
+      await new Promise((r) => setTimeout(r, 30));
+      order.push(`${tag}-end`);
+      return new Response('ok', { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const client = {
+        config: { baseUrl: 'https://bb.example.test' },
+        http: { session: { jar: new CookieJar(), userAgent: 'test' } },
+      } as never;
+      const wa = new WebAssignSession(client);
+      await Promise.all([wa.request('/web/Rest/a'), wa.request('/web/Rest/b')]);
+      assert.deepEqual(order, ['a-start', 'a-end', 'b-start', 'b-end']);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   test('login redirects are recognised as session expiry', () => {

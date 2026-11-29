@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseAssignmentPage, parseAttempts, extractNextStep, extractTutorialTokens } from '../dist/webassign/page.js';
+import { parseAssignmentPage, parseAttempts, extractNextStep, extractTutorialTokens, planTutorialStep } from '../dist/webassign/page.js';
 import { parseLaunchForm, WebAssignSession, isWebAssignLoginRedirect } from '../dist/webassign/launch.js';
 import { isLaunchHost, isWebAssignHost } from '../dist/webassign/hosts.js';
 import { assertAttemptsAvailable } from '../dist/webassign/client.js';
@@ -258,5 +258,48 @@ describe('webassign numeric boxes and per-box attempts', () => {
     assert.equal(again.deploymentId, '21');
     assert.equal(second.deploymentId, '31');
     assert.deepEqual(session.opened, ['_1_1:_2_1', '_1_1:_3_1']);
+  });
+});
+
+describe('webassign grader feedback and step planning', () => {
+  const page = parseAssignmentPage(fixture('feedback-page.html'));
+  const question = page.questions.find((q) => q.questionId === '7000003')!;
+  const tokens = extractTutorialTokens(fixture('feedback-page.html'), '7000003');
+
+  test('numeric saved value is read from the text input', () => {
+    assert.equal(question.parts.find((p) => p.box === 1)!.savedAnswer, '3');
+  });
+
+  test('marks are attributed by field name', () => {
+    assert.equal(question.parts.find((p) => p.box === 0)!.mark, 'correct');
+    assert.equal(question.parts.find((p) => p.box === 1)!.mark, 'incorrect');
+    assert.equal(question.parts.find((p) => p.box === 2)!.mark, undefined);
+  });
+
+  test('the grader hint is attached to the wrong box', () => {
+    assert.match(question.parts.find((p) => p.box === 1)!.hint ?? '', /variable/);
+    assert.equal(question.parts.find((p) => p.box === 0)!.hint, undefined);
+  });
+
+  test('disabled boxes are flagged', () => {
+    assert.equal(question.parts.find((p) => p.box === 3)!.enabled, false);
+    assert.equal(question.parts.find((p) => p.box === 1)!.enabled, true);
+  });
+
+  test('prompt text has no script leakage', () => {
+    assert.doesNotMatch(question.prompt, /MathJax|WIRIS|Hub\.Config|tex2jax/);
+    assert.match(question.prompt, /initial-value problem/);
+  });
+
+  test('step planning blocks ungraded enabled boxes', () => {
+    const plan = planTutorialStep(question, [], tokens);
+    assert.ok(plan.blocked.includes(2), 'box 2 is enabled but ungraded');
+    assert.ok(!plan.blocked.includes(3), 'box 3 is disabled, so it cannot be forfeited');
+  });
+
+  test('step planning lists the boxes it would submit', () => {
+    const plan = planTutorialStep(question, [{ box: 2, answer: '4' }], tokens);
+    assert.deepEqual(plan.submits, [2]);
+    assert.ok(!plan.blocked.includes(2));
   });
 });

@@ -427,6 +427,7 @@ Read tools:
 
 | Tool | Purpose |
 |---|---|
+| `wa_probe` | Read-only check of which assignment an item opens |
 | `wa_launch` | Launch a `blti-link` and report its deployment id and session |
 | `wa_list_assignments` | List WebAssign assignments with due dates and scores |
 | `wa_get_assignment` | Read questions, points, saved answers and figure captions |
@@ -442,8 +443,11 @@ Write tools (all require `BLACKBOARD_MCP_ALLOW_WRITES=1`):
 | `wa_save_answer` | Autosave an answer. **Does not consume an attempt** and can be overwritten |
 | `wa_submit_answer` | Grade one answer. Consumes an attempt; requires `confirm: true` |
 | `wa_advance_tutorial` | Move a sequential tutorial to its next step; requires `confirm: true` and, when the page offers several steps, an explicit `nextStep` |
+| `wa_tutorial_step` | Submit answers for the active tutorial boxes, verify they were graded, then advance. Supports `dryRun` |
 
-Submitting an answer usually advances a tutorial by itself. `wa_advance_tutorial` only guesses the step when the page exposes exactly one candidate; otherwise `nextStep` is required and `wa_get_assignment` lists the candidates.
+`wa_submit_answer` and `wa_tutorial_step` report the grader's mark and feedback hint, so a wrong answer can be corrected without guessing. Submitting an answer usually advances a tutorial by itself. `wa_advance_tutorial` only guesses the step when the page exposes exactly one candidate; otherwise `nextStep` is required and `wa_get_assignment` lists the candidates.
+
+`wa_tutorial_step` spends one attempt per box it submits. It refuses to advance while any enabled box is ungraded, because WebAssign forfeits that part permanently on advance. Start with `dryRun: true` to see the boxes, their marks and the step token before agreeing to anything.
 
 `wa_submit_answer` refuses a part with no attempts left, and requires `acknowledgeLastAttempt: true` when only one remains. Always call `wa_attempts` first and get the user's explicit go-ahead before spending an attempt. Every tool echoes the attempts remaining after a submission; if WebAssign's response does not show an attempt being consumed, the result is reported as unconfirmed rather than successful.
 
@@ -631,6 +635,7 @@ pnpm inspect         # MCP Inspector against the built server
 - **WebAssign writes are per question.** There is no "submit whole assignment" tool; WebAssign marks an assignment complete when its questions are answered or exhausted. Multiple-choice answer submission is not implemented.
 - **WebAssign sessions are short.** They expire roughly every half hour. The tools re-launch automatically, but that needs a live Blackboard session and the browser's Cengage cookies, imported with `auth login`.
 - **Tutorial skips need an explicit step.** When WebAssign offers several candidates the tool refuses to guess, because skipping the wrong step loses credit.
+- **Ungraded tutorial parts are forfeited on advance.** `wa_tutorial_step` will not advance over one unless `acknowledgeForfeit: true` is passed. Treat that as accepting the loss of credit, not as a way to move faster.
 
 ## Legal
 

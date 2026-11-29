@@ -1,0 +1,166 @@
+import { BlackboardError } from '../lib/errors.js';
+import type { WebAssignLaunch, WebAssignSession } from './launch.js';
+
+/** One answer box, in the shape WebAssign's REST endpoints expect. */
+export interface AnswerEntry {
+  id: string;
+  position: number;
+  responses: Array<{ box: string; pos: string; response: string }>;
+}
+
+export function answerEntry(
+  questionId: string,
+  position: number,
+  box: number,
+  answer: string,
+): AnswerEntry {
+  return {
+    id: questionId,
+    position,
+    responses: [{ box: String(box), pos: String(position), response: answer }],
+  };
+}
+
+function assertWrites(wa: WebAssignSession): void {
+  if (!wa.client.config.allowWrites) {
+    throw new BlackboardError('FORBIDDEN', 'Writes are disabled on this server.', {
+      hint: 'Set BLACKBOARD_MCP_ALLOW_WRITES=1 to permit WebAssign answer writes. Autosave does not consume an attempt; submission does.',
+    });
+  }
+}
+
+function requireToken(value: string | undefined, what: string): string {
+  if (!value) {
+    throw new BlackboardError('SESSION_EXPIRED', `WebAssign page has no ${what}.`, {
+      hint: 'Call wa_launch again to refresh the page, then retry.',
+    });
+  }
+  return value;
+}
+
+export interface SaveResult {
+  ok: boolean;
+  message?: string;
+  liveUpdate?: string;
+}
+
+/**
+ * Saves an answer without grading it. This is the safe write: it does not use
+ * up an attempt and can be overwritten.
+ */
+export async function autosave(
+  wa: WebAssignSession,
+  launch: WebAssignLaunch,
+  csrf: string | undefined,
+  userId: string,
+  entry: AnswerEntry,
+): Promise<SaveResult> {
+  assertWrites(wa);
+  const token = requireToken(csrf, 'CSRF token');
+  const payload = {
+    deployment: launch.deploymentId,
+    user: userId,
+    responses: [{ ...entry, masteryGroup: null }],
+    allResponses: [{ ...entry, masteryGroup: null }],
+    smw: [],
+  };
+  const url = `/web/Rest/Response/save?dep=${encodeURIComponent(launch.deploymentId)}&user=${encodeURIComponent(userId)}&tags=autosave`;
+  const res = await wa.request(url, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'X-CSRF-TOKEN': token,
+      'X-Requested-With': 'XMLHttpRequest',
+      'X-Request': 'JSON',
+      Accept: 'application/json',
+    },
+  });
+  const body = await res.text();
+  if (!res.ok) {
+    throw new BlackboardError('UPSTREAM', `WebAssign autosave failed with HTTP ${res.status}.`, {
+      status: res.status,
+      detail: body.slice(0, 300),
+    });
+  }
+  try {
+    const parsed = JSON.parse(body) as {
+      message?: string;
+      live_update?: string;
+      status?: string;
+    };
+    return { ok: parsed.status === '200' || parsed.message === 'saved', message: parsed.message, liveUpdate: parsed.live_update };
+  } catch {
+    return { ok: false, message: 'Unrecognised response from WebAssign', liveUpdate: body.slice(0, 300) };
+  }
+}
+
+/**
+ * Grades one question part. Returns the full HTML page WebAssign sends back;
+ * callers parse it for the rotated CSRF token, stamp and new attempt counts.
+ */
+export async function submitAnswer(
+  wa: WebAssignSession,
+  launch: WebAssignLaunch,
+  csrf: string | undefined,
+  entry: AnswerEntry,
+  stamp: string | undefined,
+  tutorial: boolean,
+): Promise<string> {
+  assertWrites(wa);
+  const token = requireToken(csrf, 'CSRF token');
+  const data: Record<string, unknown> = {
+    deployment: launch.deploymentId,
+    responses: [entry],
+    smw: [],
+    stamp: stamp ?? '1',
+  };
+  if (tutorial) data.tutorial = { deployment: launch.deploymentId };
+
+  const form = new FormData();
+  form.set('data', JSON.stringify(data));
+  form.set('CSRFToken', token);
+  const url = `/web/Student/Assignment-Responses/submit?dep=${encodeURIComponent(launch.deploymentId)}&tags=autosave`;
+  const res = await wa.request(url, { method: 'POST', body: form });
+  const html = await res.text();
+  if (!res.ok) {
+    throw new BlackboardError('UPSTREAM', `WebAssign submit failed with HTTP ${res.status}.`, {
+      status: res.status,
+      detail: html.slice(0, 300),
+    });
+  }
+  return html;
+}
+
+/** Advances a sequential (tutorial) question by one step. */
+export async function advanceTutorial(
+  wa: WebAssignSession,
+  launch: WebAssignLaunch,
+  csrf: string | undefined,
+  nextStep: string,
+  stamp: string | undefined,
+): Promise<string> {
+  assertWrites(wa);
+  const token = requireToken(csrf, 'CSRF token');
+  const data = {
+    tutorial: {
+      deployment: launch.deploymentId,
+      next_step: nextStep,
+      tutorial_start: 1,
+    },
+    stamp: stamp ?? '1',
+  };
+  const form = new FormData();
+  form.set('data', JSON.stringify(data));
+  form.set('CSRFToken', token);
+  const url = `/web/Student/Assignment-Responses/tutorial?dep=${encodeURIComponent(launch.deploymentId)}&tags=autosave`;
+  const res = await wa.request(url, { method: 'POST', body: form });
+  const html = await res.text();
+  if (!res.ok) {
+    throw new BlackboardError('UPSTREAM', `WebAssign tutorial step failed with HTTP ${res.status}.`, {
+      status: res.status,
+      detail: html.slice(0, 300),
+    });
+  }
+  return html;
+}

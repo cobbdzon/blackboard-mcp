@@ -2,8 +2,9 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { BlackboardError } from '../lib/errors.js';
 import { WebAssignSession } from '../webassign/launch.js';
-import { parseAssignmentPage, type WaPage, type WaPart, type WaQuestion } from '../webassign/page.js';
-import { getClient, guard, text, table, relativeDue } from './helpers.js';
+import { parseAssignmentPage, extractNextStep, type WaPage, type WaPart, type WaQuestion } from '../webassign/page.js';
+import { advanceTutorial, answerEntry, autosave, submitAnswer } from '../webassign/client.js';
+import { assertWritesEnabled, getClient, guard, text, table, relativeDue } from './helpers.js';
 
 interface AssignmentArgs {
   courseId: string;
@@ -303,6 +304,183 @@ export function registerWebAssignTools(server: McpServer): void {
           relativeDue(new Date(Date.now() + seconds * 1000).toISOString()) ? `Expires ${relativeDue(new Date(Date.now() + seconds * 1000).toISOString())}.` : '',
           '',
           '_No attempt was consumed._',
+        ].join('\n'),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'wa_save_answer',
+    {
+      title: 'Save a WebAssign answer without grading it',
+      description:
+        'Saves an answer with WebAssign autosave. This does NOT consume an attempt and can be overwritten. Requires writes to be enabled. Prefer this over submitting while an answer is still being worked out.',
+      inputSchema: {
+        courseId: z.string().describe('Blackboard course id, e.g. "_12345_1".'),
+        contentId: z.string().describe('Blackboard content id of the blti-link item.'),
+        questionCodeOrId: z.string().describe('Question code (e.g. "ZillDiffEQModAp12 2.5.015.EP.") or question id.'),
+        box: z.number().int().optional().describe('Answer box number. Required when a question has several parts.'),
+        answer: z.string().min(1).describe('The answer. Plain text or MathML.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    guard('wa_save_answer', async (args) => {
+      const client = await getClient();
+      assertWritesEnabled(client.config.allowWrites);
+      const { wa, page } = await loadAssignment(args);
+      const { question, part } = findPart(page, args.questionCodeOrId, args.box);
+      const result = await autosave(
+        wa,
+        wa.launch!,
+        page.csrfToken,
+        page.userId ?? '',
+        answerEntry(question.questionId, part.position, part.box, args.answer),
+      );
+      return text(
+        [
+          `# Answer saved (not submitted): ${question.code ?? question.questionId}`,
+          '',
+          table([
+            { field: 'question', value: question.questionId },
+            { field: 'part', value: part.box },
+            { field: 'stored', value: result.ok ? 'yes' : 'unconfirmed' },
+            { field: 'message', value: result.message },
+            { field: 'attempts', value: attemptText(part.attemptsUsed, part.attemptsMax) },
+          ]),
+          '',
+          '_Autosave does not consume an attempt. The answer is not visible as a graded submission._',
+        ].join('\n'),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'wa_submit_answer',
+    {
+      title: 'Submit one WebAssign answer for grading',
+      description:
+        'SUBMITS one question part for grading and consumes one attempt. Cannot be undone. Requires writes enabled AND confirm: true. Refuses parts with no attempts left, and requires acknowledgeLastAttempt: true when only one remains. Always check wa_attempts and the user\'s intent first.',
+      inputSchema: {
+        courseId: z.string().describe('Blackboard course id, e.g. "_12345_1".'),
+        contentId: z.string().describe('Blackboard content id of the blti-link item.'),
+        questionCodeOrId: z.string().describe('Question code or question id.'),
+        box: z.number().int().optional().describe('Answer box number. Required when a question has several parts.'),
+        answer: z.string().min(1).describe('The answer to submit.'),
+        confirm: z.boolean().describe('Must be true. Set only when the user asked to submit this specific answer.'),
+        acknowledgeLastAttempt: z.boolean().optional().describe('Must be true to spend the final remaining attempt.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    guard('wa_submit_answer', async (args) => {
+      const client = await getClient();
+      assertWritesEnabled(client.config.allowWrites);
+      if (args.confirm !== true) {
+        throw new BlackboardError('BAD_INPUT', 'Submission refused: confirm was not true.', {
+          hint: 'Submitting consumes an attempt and is immediately graded. Show the user wa_attempts, get an explicit yes, then pass confirm: true.',
+        });
+      }
+
+      const { wa, page, html } = await loadAssignment(args);
+      const { question, part } = findPart(page, args.questionCodeOrId, args.box);
+      const used = part.attemptsUsed;
+      const max = part.attemptsMax;
+      if (used !== null && max !== null) {
+        if (used >= max) {
+          throw new BlackboardError('FORBIDDEN', `No attempts remain on box ${part.box} of ${question.code ?? question.questionId}.`, {
+            hint: 'Nothing was submitted. Check wa_attempts; this part is exhausted.',
+          });
+        }
+        if (max - used === 1 && args.acknowledgeLastAttempt !== true) {
+          throw new BlackboardError('FORBIDDEN', `This is the last attempt on box ${part.box} of ${question.code ?? question.questionId}.`, {
+            hint: 'Tell the user this is their final attempt. If they still want to spend it, pass acknowledgeLastAttempt: true along with confirm: true.',
+          });
+        }
+      }
+
+      const isTutorial = /\.SA$/.test(question.code ?? '') || extractNextStep(html) !== undefined;
+      const returnedHtml = await submitAnswer(
+        wa,
+        wa.launch!,
+        page.csrfToken,
+        answerEntry(question.questionId, part.position, part.box, args.answer),
+        page.stamp,
+        isTutorial,
+      );
+      const after = parseAssignmentPage(returnedHtml);
+      const afterQuestion = after.questions.find((q) => q.questionId === question.questionId);
+      const afterPart = afterQuestion?.parts.find((p) => p.box === part.box);
+      const changed =
+        afterPart !== undefined &&
+        afterPart.attemptsUsed !== null &&
+        part.attemptsUsed !== null &&
+        afterPart.attemptsUsed > part.attemptsUsed;
+
+      return text(
+        [
+          `# ${changed ? 'Submitted' : 'Submission unconfirmed'}: ${question.code ?? question.questionId}`,
+          '',
+          table([
+            { field: 'question', value: question.questionId },
+            { field: 'part', value: part.box },
+            { field: 'attempts', value: `${attemptText(part.attemptsUsed, part.attemptsMax)} → ${attemptText(afterPart?.attemptsUsed ?? null, afterPart?.attemptsMax ?? null)}` },
+            { field: 'remaining', value: afterPart?.attemptsRemaining ?? 'unknown' },
+            { field: 'score', value: afterPart?.score === undefined ? undefined : `${afterPart.score}/${afterPart.possible ?? '?'}` },
+            { field: 'state', value: afterPart?.scoreState },
+          ]),
+          '',
+          changed
+            ? '_The returned page shows the attempt was consumed. Check wa_attempts before any further submission._'
+            : '_WebAssign did not show a changed attempt count. Treat this as unconfirmed and check wa_attempts before retrying; do not submit again blindly._',
+        ].join('\n'),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'wa_advance_tutorial',
+    {
+      title: 'Advance a sequential WebAssign tutorial',
+      description:
+        'Advances a sequential (tutorial) question to its next step. Requires writes enabled AND confirm: true. Reading the page first with wa_get_assignment is recommended.',
+      inputSchema: {
+        courseId: z.string().describe('Blackboard course id, e.g. "_12345_1".'),
+        contentId: z.string().describe('Blackboard content id of the blti-link item.'),
+        questionCodeOrId: z.string().describe('Question code or question id of the tutorial.'),
+        confirm: z.boolean().describe('Must be true.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    guard('wa_advance_tutorial', async (args) => {
+      const client = await getClient();
+      assertWritesEnabled(client.config.allowWrites);
+      if (args.confirm !== true) {
+        throw new BlackboardError('BAD_INPUT', 'Tutorial advance refused: confirm was not true.', {
+          hint: 'Pass confirm: true only after the user asks to move to the next tutorial step.',
+        });
+      }
+
+      const { wa, page, html } = await loadAssignment(args);
+      const question = findQuestion(page, args.questionCodeOrId);
+      const nextStep = extractNextStep(html);
+      if (!nextStep || !nextStep.startsWith(`${question.questionId}_`)) {
+        throw new BlackboardError('UNSUPPORTED', `No next tutorial step was found for ${question.code ?? question.questionId}.`, {
+          hint: 'This question may not be a sequential tutorial, or it may already be finished.',
+        });
+      }
+      const after = parseAssignmentPage(
+        await advanceTutorial(wa, wa.launch!, page.csrfToken, nextStep, page.stamp),
+      );
+      return text(
+        [
+          `# Tutorial advanced: ${question.code ?? question.questionId}`,
+          '',
+          table([
+            { field: 'nextStep', value: nextStep },
+            { field: 'newStamp', value: after.stamp },
+            { field: 'questions', value: after.questions.length },
+          ]),
+          '',
+          '_Call wa_get_assignment to see the new step and its attempts._',
         ].join('\n'),
       );
     }),

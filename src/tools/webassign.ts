@@ -90,6 +90,46 @@ const attemptText = (used: number | null, max: number | null): string =>
 
 export function registerWebAssignTools(server: McpServer): void {
   server.registerTool(
+    'wa_probe',
+    {
+      title: 'Check which WebAssign assignment an item opens',
+      description:
+        'Read-only sanity check: launches the item and reports its deployment, title, question codes and attempts. Use it before any write to confirm the item is the assignment you think it is. Consumes no attempt.',
+      inputSchema: {
+        courseId: z.string().describe('Blackboard course id, e.g. "_12345_1".'),
+        contentId: z.string().describe('Blackboard content id of the blti-link item.'),
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    guard('wa_probe', async (args) => {
+      const { launch, page } = await loadAssignment(args);
+      return text(
+        [
+          `# ${page.title || 'WebAssign assignment'}`,
+          '',
+          table([
+            { field: 'deployment', value: launch.deploymentId },
+            { field: 'section', value: launch.sectionId || undefined },
+            { field: 'due', value: page.dueDate },
+            { field: 'questions', value: page.questions.length },
+            { field: 'hops', value: launch.hops.length },
+          ]),
+          '',
+          table(
+            page.questions.map((q) => ({
+              code: q.code ?? q.questionId,
+              attempts: `${q.attemptsUsed ?? '-'}/${q.attemptsMax ?? '-'}`,
+              parts: q.parts.length,
+            })),
+          ),
+          '',
+          '_No attempt was consumed._',
+        ].join('\n'),
+      );
+    }),
+  );
+
+  server.registerTool(
     'wa_launch',
     {
       title: 'Launch a WebAssign LTI assignment',

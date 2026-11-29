@@ -22,6 +22,20 @@ export interface WaStep {
 }
 
 /**
+ * The "Click here to begin!" button a tutorial shows before its first step is
+ * rendered. Its presence is the clearest signal that nothing can be forfeited.
+ */
+export function tutorialStartButton(html: string, questionId: string): string | undefined {
+  const escaped = questionId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(
+    `<input\\b[^>]*\\bname\\s*=\\s*["']step_button_${escaped}_[^"']*["'][^>]*>`,
+    'i',
+  );
+  const tag = re.exec(html)?.[0];
+  return tag ? firstAttr(tag, 'value') : undefined;
+}
+
+/**
  * Splits a tutorial prompt on its `Step N` headings.
  *
  * WebAssign only renders steps it has already revealed, so the highest index
@@ -83,6 +97,8 @@ export interface WaQuestion {
   steps: WaStep[];
   /** Highest revealed step, or undefined for a non-tutorial question. */
   lastStep?: WaStep;
+  /** Label of the "begin" button while a tutorial has not been started. */
+  awaitingStart?: string;
   parts: WaPart[];
 }
 
@@ -394,6 +410,11 @@ export interface TutorialStepPlan {
   blocked: number[];
   /** Tutorial tokens available for this question. */
   nextSteps: string[];
+  /**
+   * True when no step has been rendered yet, so nothing can be forfeited by
+   * advancing. WebAssign emits a "Click here to begin!" button in this state.
+   */
+  notStarted: boolean;
 }
 
 /**
@@ -407,6 +428,10 @@ export function planTutorialStep(
 ): TutorialStepPlan {
   const activeParts = question.parts.filter((p) => p.enabled !== false);
   const answerBoxes = new Set(answers.map((a) => a.box));
+  // No rendered step means the tutorial has not been started. Every box is still
+  // present in the markup with `enabled` unset, so counting enabled flags would
+  // wrongly report them all as live and block the only way to begin.
+  const notStarted = question.steps.length === 0;
 
   return {
     active: activeParts.map((p) => ({
@@ -418,9 +443,12 @@ export function planTutorialStep(
     })),
     submits: activeParts.filter((p) => answerBoxes.has(p.box)).map((p) => p.box),
     // A box is done once the grader marked it. Anything else is forfeited by
-    // advancing.
-    blocked: activeParts.filter((p) => !p.mark && !answerBoxes.has(p.box)).map((p) => p.box),
+    // advancing, but only once a step exists to lose.
+    blocked: notStarted
+      ? []
+      : activeParts.filter((p) => !p.mark && !answerBoxes.has(p.box)).map((p) => p.box),
     nextSteps: tokens.map((t) => t.step),
+    notStarted,
   };
 }
 
@@ -581,6 +609,7 @@ export function parseAssignmentPage(html: string): WaPage {
       .trim();
     const prompt = promptText.slice(0, MAX_PROMPT_CHARS);
     const steps = splitSteps(prompt);
+    const awaitingStart = tutorialStartButton(block, questionId);
 
     page.questions.push({
       questionId,
@@ -593,6 +622,7 @@ export function parseAssignmentPage(html: string): WaPage {
       prompt,
       steps,
       lastStep: steps.length > 0 ? steps[steps.length - 1] : undefined,
+      awaitingStart,
       parts,
     });
   }

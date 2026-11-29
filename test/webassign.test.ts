@@ -327,6 +327,23 @@ describe('webassign grader feedback and step planning', () => {
     assert.deepEqual(plan.submits, [2]);
     assert.ok(!plan.blocked.includes(2));
   });
+
+  test('an unstarted tutorial blocks nothing and says so', () => {
+    const intro = parseAssignmentPage(`<div id='question7000007_0'>
+      <div data-question-Display='{&quot;questionID&quot;:&quot;7000007&quot;}'></div>
+      <div class="studentQuestionContent">This question has several parts.</div>
+      <input type='hidden' class='wa_question_box ' value='RA_7000007_0_0_7000400' />
+      <input type='submit' name='step_button_7000007_0_0_0' value='Click here to begin!' />
+    </div>`).questions[0]!;
+    const plan = planTutorialStep(intro, [], []);
+    assert.equal(plan.notStarted, true);
+    assert.deepEqual(plan.blocked, []);
+    assert.equal(intro.awaitingStart, 'Click here to begin!');
+  });
+
+  test('a started tutorial reports blocked boxes', () => {
+    assert.equal(planTutorialStep(question, [], tokens).notStarted, false);
+  });
 });
 
 describe('webassign tutorial step text', () => {

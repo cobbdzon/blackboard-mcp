@@ -300,6 +300,9 @@ export function registerWebAssignTools(server: McpServer): void {
           ...(q.prompt.length > budget
             ? ['', `_Question text shortened to ${budget} characters. Call again with a larger maxChars to read the rest._`]
             : []),
+          ...(q.awaitingStart
+            ? ['', `_Not started: the page shows **${q.awaitingStart}**. Advance with wa_advance_tutorial or wa_tutorial_step (advanceOnly) to reveal step 1._`]
+            : []),
           ...(q.lastStep
             ? ['', `### Last revealed step (${q.lastStep.index})`, '', q.lastStep.text.slice(0, budget)]
             : []),
@@ -558,16 +561,17 @@ export function registerWebAssignTools(server: McpServer): void {
           .string()
           .optional()
           .describe('Tutorial step token, e.g. "5503089_0_0_5". Required when the page offers more than one candidate.'),
-        confirm: z.boolean().describe('Must be true.'),
+        dryRun: z.boolean().optional().describe('Report the token that would be posted, without writing anything.'),
+        confirm: z.boolean().describe('Must be true for a real advance.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
     guard('wa_advance_tutorial', async (args) => {
       const client = await getClient();
       assertWritesEnabled(client.config.allowWrites);
-      if (args.confirm !== true) {
+      if (args.dryRun !== true && args.confirm !== true) {
         throw new BlackboardError('BAD_INPUT', 'Tutorial advance refused: confirm was not true.', {
-          hint: 'Pass confirm: true only after the user asks to move to the next tutorial step.',
+          hint: 'Pass dryRun: true to inspect the token, or confirm: true after the user asks to move to the next step.',
         });
       }
 
@@ -589,20 +593,79 @@ export function registerWebAssignTools(server: McpServer): void {
           });
         }
       }
+
+      if (args.dryRun === true) {
+        return text(
+          [
+            `# Advance plan: ${question.code ?? question.questionId}`,
+            '',
+            table([
+              { field: 'token', value: nextStep },
+              { field: 'awaiting start', value: question.awaitingStart },
+              { field: 'rendered steps', value: question.steps.length },
+              { field: 'candidates', value: candidates.map((c) => `${c.step} (${c.source})`).join(', ') },
+              { field: 'stamp', value: page.stamp },
+            ]),
+            '',
+            '_Nothing was written._',
+          ].join('\n'),
+        );
+      }
+
+      const beforeSteps = question.steps.length;
       const after = parseAssignmentPage(
         await advanceTutorial(wa, launch, page.csrfToken, nextStep, page.stamp),
       );
+      let afterQuestion = after.questions.find((q) => q.questionId === question.questionId);
+      let afterSteps = afterQuestion?.steps.length ?? 0;
+
+      // The POST succeeding does not prove the step was revealed. Re-read once
+      // with a plain GET before telling the caller it worked.
+      if (afterSteps <= beforeSteps) {
+        const reread = parseAssignmentPage(await wa.html(launch.assignmentUrl));
+        const rereadQuestion = reread.questions.find((q) => q.questionId === question.questionId);
+        if ((rereadQuestion?.steps.length ?? 0) > beforeSteps) {
+          afterQuestion = rereadQuestion;
+          afterSteps = rereadQuestion?.steps.length ?? 0;
+        }
+      }
+
+      if (afterSteps <= beforeSteps) {
+        return text(
+          [
+            `# Advance did not reveal a new step: ${question.code ?? question.questionId}`,
+            '',
+            table([
+              { field: 'posted token', value: nextStep },
+              { field: 'rendered steps before', value: beforeSteps },
+              { field: 'rendered steps after', value: afterSteps },
+              { field: 'awaiting start', value: question.awaitingStart },
+              { field: 'tokens still offered', value: extractTutorialTokens(html, question.questionId).map((c) => c.step).join(', ') },
+            ]),
+            '',
+            'WebAssign accepted the request but the page still shows no new step. Nothing was consumed, but the step was NOT advanced.',
+            '',
+            '_Do not retry blindly. Try nextStep with the next index, e.g. append _1 instead of _0, or read the page first with wa_get_assignment._',
+          ].join('\n'),
+        );
+      }
+
       return text(
         [
           `# Tutorial advanced: ${question.code ?? question.questionId}`,
           '',
           table([
             { field: 'nextStep', value: nextStep },
+            { field: 'steps', value: `${beforeSteps} → ${afterSteps}` },
             { field: 'newStamp', value: after.stamp },
             { field: 'questions', value: after.questions.length },
           ]),
           '',
-          '_Call wa_get_assignment to see the new step and its attempts._',
+          afterQuestion?.lastStep
+            ? `Step ${afterQuestion.lastStep.index}: ${afterQuestion.lastStep.text.slice(0, 8000)}`
+            : '_No step text in the returned page._',
+          '',
+          '_Call wa_get_assignment for the rest of the step text before answering._',
         ].join('\n'),
       );
     }),
@@ -680,15 +743,18 @@ export function registerWebAssignTools(server: McpServer): void {
             `Would submit boxes: ${plan.submits.join(', ') || '(none)'}`,
             `Blocked boxes: ${plan.blocked.join(', ') || '(none)'}`,
             `Step tokens: ${plan.nextSteps.join(', ') || '(none)'}`,
+            ...(plan.notStarted
+              ? [`Tutorial not started (${question.awaitingStart ?? 'no begin button found'}). Advancing now forfeits nothing.`]
+              : []),
             '',
             '_Nothing was written._',
           ].join('\n'),
         );
       }
 
-      // Nothing enabled means an intro or summary page: advancing loses nothing,
-      // and it is the only way to reveal the next step's text.
-      const advancingIntro = plan.active.length === 0;
+      // No rendered step means the tutorial has not started: advancing loses
+      // nothing, and it is the only way to reveal the first step's text.
+      const advancingIntro = plan.notStarted || plan.active.length === 0;
       if (!advancingIntro && plan.blocked.length > 0 && args.acknowledgeForfeit !== true) {
         throw new BlackboardError('FORBIDDEN', `Box(es) ${plan.blocked.join(', ')} are ungraded.`, {
           hint: 'Advancing now forfeits them permanently. Supply answers for those boxes, or pass acknowledgeForfeit: true to accept the loss.',

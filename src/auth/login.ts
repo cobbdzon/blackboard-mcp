@@ -11,6 +11,7 @@ import { displayName } from '../client/index.js';
 import type { BbUser } from '../client/types.js';
 import {
   discoverProfiles, discoverInstances, readBrowserCookies, IDP_COOKIE_HOSTS,
+  LINKED_COOKIE_HOSTS,
   type BrowserProfile,
 } from './browsers.js';
 import { refreshSession, discoverIdpHosts } from './saml.js';
@@ -196,7 +197,11 @@ export async function loginFromBrowser(
 
     let session: Session;
     try {
-      const cookies = await readBrowserCookies(candidate.profile, [candidate.host, ...idpHosts]);
+      const cookies = await readBrowserCookies(candidate.profile, [
+        candidate.host,
+        ...idpHosts,
+        ...LINKED_COOKIE_HOSTS,
+      ]);
       session = await Session.fromBrowserCookies(baseUrl, cookies, {});
     } catch (err) {
       failures.push(`${candidate.host} (${candidate.profile.label}): ${(err as Error).message}`);

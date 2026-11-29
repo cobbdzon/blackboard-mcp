@@ -517,6 +517,8 @@ export async function discoverInstances(
 }
 
 /** Hosts worth pulling alongside Blackboard, so silent refresh can work. */
+export { LINKED_COOKIE_HOSTS, isLinkedHost } from './hosts.js';
+
 export const IDP_COOKIE_HOSTS = [
   'login.microsoftonline.com',
   'login.microsoft.com',

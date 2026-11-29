@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { readSecret, writeSecret, purgeSecret, storedMtimeMs } from './store.js';
 import { notAuthenticated, BlackboardError } from '../lib/errors.js';
 import { log, redact } from '../lib/logger.js';
+import { isLinkedHost } from './hosts.js';
 
 /**
  * Cookies Blackboard Learn actually relies on. We keep the whole jar, but these
@@ -173,6 +174,7 @@ export class Session {
   ): Promise<Session> {
     const jar = new CookieJar();
     const idpHosts = new Set<string>();
+    const linkedHosts = new Set<string>();
     const baseHost = new URL(baseUrl).hostname;
 
     for (const c of cookies) {
@@ -196,7 +198,12 @@ export class Session {
         ignoreError: true,
         http: true,
       });
-      if (domain !== baseHost && !baseHost.endsWith(`.${domain}`)) idpHosts.add(domain);
+      if (domain !== baseHost && !baseHost.endsWith(`.${domain}`)) {
+        // A linked tool's cookies are pinned separately, never mistaken for
+        // an identity provider that could renew the Blackboard session.
+        if (isLinkedHost(domain)) linkedHosts.add(domain);
+        else idpHosts.add(domain);
+      }
     }
 
     const session = new Session(
@@ -207,6 +214,7 @@ export class Session {
       new Date(),
       undefined,
       [...idpHosts],
+      [...linkedHosts],
     );
     await session.assertLooksUsable();
     return session;

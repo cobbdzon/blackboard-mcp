@@ -99,6 +99,32 @@ async function waitForMarks(
   return { page, html };
 }
 
+/**
+ * Reads back a saved value with a short settle loop. WebAssign's page echo can
+ * lag an autosave, so one read is not proof that the value was rejected.
+ */
+async function waitForSavedValue(
+  wa: WebAssignSession,
+  launch: WebAssignLaunch,
+  questionId: string,
+  box: number,
+  expected: string,
+  opts: { tries?: number; delayMs?: number } = {},
+): Promise<string | undefined> {
+  const tries = opts.tries ?? 3;
+  const delayMs = opts.delayMs ?? 700;
+  let last: string | undefined;
+  for (let i = 0; i < tries; i += 1) {
+    const page = parseAssignmentPage(await wa.html(launch.assignmentUrl));
+    last = page.questions
+      .find((q) => q.questionId === questionId)
+      ?.parts.find((p) => p.box === box)?.savedAnswer;
+    if (last !== undefined && last.trim() === expected.trim()) return last;
+    await sleep(delayMs);
+  }
+  return last;
+}
+
 export function findQuestion(page: WaPage, codeOrId: string): WaQuestion {
   const wanted = codeOrId.trim();
   const found = page.questions.find(
@@ -484,6 +510,8 @@ export function registerWebAssignTools(server: McpServer): void {
         page.userId ?? '',
         answerEntry(question.questionId, part.position, part.box, args.answer),
       );
+      const stored = await waitForSavedValue(wa, launch, question.questionId, part.box, args.answer);
+      const echoed = stored !== undefined && stored.trim() === args.answer.trim();
       return text(
         [
           `# Answer saved (not submitted): ${question.code ?? question.questionId}`,
@@ -493,10 +521,12 @@ export function registerWebAssignTools(server: McpServer): void {
             { field: 'part', value: part.box },
             { field: 'stored', value: result.ok ? 'yes' : 'unconfirmed' },
             { field: 'message', value: result.message },
+            { field: 'stored value', value: stored === undefined ? 'page has not yet echoed the value' : stored },
+            { field: 'echo matches', value: echoed ? 'yes' : 'not yet' },
             { field: 'attempts', value: attemptText(part.attemptsUsed, part.attemptsMax) },
           ]),
           '',
-          '_Autosave does not consume an attempt. The answer is not visible as a graded submission._',
+          '_Autosave does not consume an attempt and is not graded. A value that does not echo back has not necessarily been rejected; WebAssign can lag. Re-read with wa_get_assignment later to confirm._',
         ].join('\n'),
       );
     }),

@@ -387,6 +387,7 @@ export function registerWebAssignTools(server: McpServer): void {
           remaining: p.attemptsRemaining === null ? '-' : p.attemptsRemaining,
           exhausted: p.exhausted ? 'YES' : '',
           state: p.scoreState ?? '',
+          mark: p.mark ?? '',
         })),
       );
       const exhausted = rows.filter((r) => r.exhausted).length;
@@ -399,6 +400,7 @@ export function registerWebAssignTools(server: McpServer): void {
           table(rows),
           '',
           `**${exhausted}** part(s) exhausted, **${last}** with one attempt left, **${untouched}** untouched.`,
+          `**${rows.filter((r) => r.remaining === 1).length}** box(es) at risk (one attempt left).`,
           '',
           '_Reading this tool does not consume an attempt._',
         ].join('\n'),

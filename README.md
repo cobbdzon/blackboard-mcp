@@ -432,11 +432,15 @@ Read tools:
 | `wa_list_assignments` | List WebAssign assignments with due dates and scores |
 | `wa_get_assignment` | Read questions, points, saved answers and figure captions |
 | `wa_attempts` | Attempts used and remaining for every question part |
+| `wa_tutorial_status` | One tutorial's step text, active boxes and ungraded boxes, without an attempt |
+| `wa_grade_sync_status` | WebAssign score versus Blackboard gradebook passback |
 | `wa_session_status` | Seconds left in the WebAssign session |
 
 Numeric answer boxes and math answer boxes are both listed. Attempts are read per box from WebAssign's part table, so a part that has never been answered reports `0/5` rather than inheriting another part's state.
 
-Question text has WebAssign's math-image URL markers stripped, since those were most of the text on long tutorial pages. `maxChars` is a **per-question** budget; `fromQuestion` and `maxQuestions` page through the assignment. Sequential tutorials also expose `lastStep`, the highest step WebAssign has rendered so far.
+Question text has WebAssign's math-image URL markers stripped. Fractions, parentheses and `<sup>`/`<sub>` are rendered as linear math, e.g. `((1))/((2 + e^(x)))`, so a stacked fraction is not mistaken for separate terms. This is a reconstruction of WebAssign's layout tables, not a source of truth: exponents WebAssign draws with styled spans (for example `e4x` for `e^(4x/3)`) and matrix layouts are **not** reconstructed, so never trust a flattened exponent as `e^(4x)`.
+
+`maxChars` is a **per-question** budget; `fromQuestion` and `maxQuestions` page through the assignment, and `lastStepOnly: true` prints just the most recently revealed tutorial step. Sequential tutorials expose `lastStep`, the highest step WebAssign has rendered so far. The header no longer claims an assignment total: `wa_list_assignments` is authoritative for that, while each question heading shows its own score.
 
 Write tools (all require `BLACKBOARD_MCP_ALLOW_WRITES=1`):
 
@@ -450,6 +454,10 @@ Write tools (all require `BLACKBOARD_MCP_ALLOW_WRITES=1`):
 `wa_submit_answer` and `wa_tutorial_step` report the grader's mark and feedback hint, so a wrong answer can be corrected without guessing. Submitting an answer usually advances a tutorial by itself. `wa_advance_tutorial` only guesses the step when the page exposes exactly one candidate; otherwise `nextStep` is required and `wa_get_assignment` lists the candidates.
 
 `wa_tutorial_step` spends one attempt per box it submits. It waits for WebAssign's asynchronous grading before deciding a box is ungraded, and refuses to advance while any enabled box is ungraded, because WebAssign forfeits that part permanently on advance. Start with `dryRun: true` to see the boxes, their marks and the step token before agreeing to anything. `advanceOnly: true` advances past an intro page with no enabled boxes, and returns the newly revealed step text so no second read is needed.
+
+`wa_save_answer` re-reads the page a few times to show the stored value. A value that does not echo back has not necessarily been rejected; WebAssign can lag. `wa_attempts` flags the boxes with one attempt left so an agent can see risk before writing.
+
+`wa_grade_sync_status` compares the WebAssign score with the linked Blackboard gradebook column. LTI passback can lag well beyond a minute, so a missing grade row is not proof the work was not graded.
 
 `wa_submit_answer` refuses a part with no attempts left, and requires `acknowledgeLastAttempt: true` when only one remains. Always call `wa_attempts` first and get the user's explicit go-ahead before spending an attempt. Every tool echoes the attempts remaining after a submission; if WebAssign's response does not show an attempt being consumed, the result is reported as unconfirmed rather than successful.
 
@@ -639,6 +647,7 @@ pnpm inspect         # MCP Inspector against the built server
 - **Tutorial skips need an explicit step.** When WebAssign offers several candidates the tool refuses to guess, because skipping the wrong step loses credit.
 - **Ungraded tutorial parts are forfeited on advance.** `wa_tutorial_step` will not advance over one unless `acknowledgeForfeit: true` is passed. Treat that as accepting the loss of credit, not as a way to move faster.
 - **Unrevealed tutorial steps cannot be read ahead of time.** WebAssign only puts revealed steps in the page. Advancing returns the new text; the tool never guesses what an unrevealed step asks.
+- **Multiple-choice answer encoding is not implemented.** The captured sessions contain no choice-answer submit, so option values and labels are not exposed. Do not guess an option value.
 
 ## Legal
 

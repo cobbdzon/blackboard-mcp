@@ -168,6 +168,44 @@ function numberOrUndefined(value: unknown): number | undefined {
       : undefined;
 }
 
+/**
+ * Turns WebAssign's layout tables and script tags into linear math.
+ *
+ * WebAssign renders fractions as a two-row table, parentheses as one-cell
+ * tables holding a GIF, and exponents as <sup>. `htmlToText` flattens all of
+ * them, which turned `1/(2+e^x)` into `1 2 + ex` and caused wrong work.
+ *
+ * Innermost tables are expanded first, because a fraction's cells can hold
+ * parenthesis tables of their own. Exponents WebAssign emits as styled spans
+ * and `watexarray` matrices are not reconstructed.
+ */
+export function renderWaMath(html: string): string {
+  let out = html;
+
+  for (let pass = 0; pass < 12; pass += 1) {
+    const before = out;
+    out = out.replace(
+      /<table\b[^>]*class\s*=\s*["'](watexparenleft|watexparenright|watexfraction)["'][^>]*>((?:(?!<table\b)[\s\S])*?)<\/table>/gi,
+      (_match, kind: string, inner: string) => {
+        if (kind === 'watexparenleft') return '(';
+        if (kind === 'watexparenright') return ')';
+        const numerator =
+          /<td\b[^>]*class\s*=\s*["'][^"']*watexnumerator[^"']*["'][^>]*>([\s\S]*?)<\/td>/i.exec(inner)?.[1] ?? '';
+        const denominator =
+          /<td\b[^>]*class\s*=\s*["'][^"']*watexdenominator[^"']*["'][^>]*>([\s\S]*?)<\/td>/i.exec(inner)?.[1] ?? '';
+        const top = numerator.trim() || '?';
+        const bottom = denominator.trim() || '?';
+        return `((${top}))/((${bottom}))`;
+      },
+    );
+    if (out === before) break;
+  }
+
+  out = out.replace(/<sup\b[^>]*>([\s\S]*?)<\/sup>/gi, (_m, inner: string) => `^(${inner.trim()})`);
+  out = out.replace(/<sub\b[^>]*>([\s\S]*?)<\/sub>/gi, (_m, inner: string) => `_(${inner.trim()})`);
+  return out;
+}
+
 /** All saved answers, keyed by question/position/box. */
 function savedAnswers(html: string): Map<string, string> {
   const out = new Map<string, string>();
@@ -603,7 +641,9 @@ export function parseAssignmentPage(html: string): WaPage {
     // WebAssign renders math as tiny images, and htmlToText turns each into an
     // [embedded: url] marker. That noise was 41% of a real Step 4 prompt and is
     // useless to a reader: the linear math text is already there.
-    const promptText = htmlToText(contentStart > 0 ? block.slice(contentStart) : block)
+    const promptText = htmlToText(
+      renderWaMath(contentStart > 0 ? block.slice(contentStart) : block),
+    )
       .replace(/\[embedded:[^\]]*\]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();

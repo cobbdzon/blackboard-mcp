@@ -817,7 +817,13 @@ export function registerWebAssignTools(server: McpServer): void {
       const refreshed = currentPage.questions.find((q) => q.questionId === question.questionId);
       const activeParts = (refreshed?.parts ?? []).filter((p) => p.enabled !== false);
       const stillUngraded = activeParts.filter((p) => !p.mark).map((p) => p.box);
-      if (activeParts.length > 0 && stillUngraded.length > 0 && args.acknowledgeForfeit !== true) {
+      const stillNotStarted = (refreshed?.steps.length ?? 0) === 0;
+      if (
+        !stillNotStarted &&
+        activeParts.length > 0 &&
+        stillUngraded.length > 0 &&
+        args.acknowledgeForfeit !== true
+      ) {
         return text(
           [
             `# Stopped before advancing: ${question.code ?? question.questionId}`,
@@ -825,6 +831,10 @@ export function registerWebAssignTools(server: McpServer): void {
             table(results.map((r) => ({ box: r.box, mark: r.mark ?? 'no mark', hint: r.hint ?? '', attempts: r.attempts }))),
             '',
             `Ungraded after submitting: ${stillUngraded.join(', ')}. The step was NOT advanced.`,
+            '',
+            refreshed?.lastStep
+              ? `Step ${refreshed.lastStep.index}: ${refreshed.lastStep.text.slice(0, 8000)}`
+              : '',
             '',
             '_Read the hints above, then retry those boxes. Re-run with acknowledgeForfeit: true only if the user accepts losing them._',
           ].join('\n'),
@@ -837,8 +847,26 @@ export function registerWebAssignTools(server: McpServer): void {
         if (tokens.length === 1) {
           nextStep = tokens[0]!.step;
         } else if (tokens.length === 0) {
+          const graded = activeParts.filter((p) => p.mark);
+          const allGraded = activeParts.length > 0 && graded.length === activeParts.length;
+          if (allGraded) {
+            return text(
+              [
+                `# Tutorial complete: ${question.code ?? question.questionId}`,
+                '',
+                table([
+                  { field: 'tutorial_complete', value: 'true' },
+                  { field: 'boxes graded', value: `${graded.length}/${activeParts.length}` },
+                  { field: 'last step', value: refreshed?.lastStep?.index },
+                  { field: 'score', value: currentPage.totalScore === undefined ? undefined : `${currentPage.totalScore}/${currentPage.totalPossible ?? '?'}` },
+                ]),
+                '',
+                '_All visible boxes carry a mark. Nothing further to advance; this is the final step._',
+              ].join('\n'),
+            );
+          }
           throw new BlackboardError('UNSUPPORTED', `No tutorial step to advance to for ${question.code ?? question.questionId}.`, {
-            hint: 'The answers were submitted. Re-read with wa_get_assignment; the next step may already be revealed.',
+            hint: 'Some visible boxes are still ungraded. Re-read with wa_tutorial_status.',
           });
         } else {
           throw new BlackboardError('BAD_INPUT', `Question ${question.questionId} offers ${tokens.length} steps.`, {

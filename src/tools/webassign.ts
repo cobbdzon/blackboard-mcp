@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { BlackboardError } from '../lib/errors.js';
 import { WebAssignSession, type WebAssignLaunch } from '../webassign/launch.js';
-import { parseAssignmentPage, extractTutorialTokens, planTutorialStep, type WaPage, type WaPart, type WaQuestion } from '../webassign/page.js';
+import { parseAssignmentPage, extractTutorialTokens, planTutorialStep, looksLikeWebAssignLogin, type WaPage, type WaPart, type WaQuestion } from '../webassign/page.js';
 import { advanceTutorial, answerEntry, assertAttemptsAvailable, autosave, submitAnswer } from '../webassign/client.js';
 import { assertWritesEnabled, getClient, guard, text, table, relativeDue } from './helpers.js';
 
@@ -26,7 +26,17 @@ async function loadAssignment(args: AssignmentArgs): Promise<LoadedAssignment> {
   const client = await getClient();
   const wa = WebAssignSession.forClient(client);
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const launch = await wa.open(args.contentId, args.courseId);
+    let launch: WebAssignLaunch;
+    try {
+      launch = await wa.open(args.contentId, args.courseId);
+    } catch (err) {
+      if (attempt === 0 && err instanceof BlackboardError && err.code === 'UPSTREAM') {
+        // A stalled handoff is usually transient; re-launch once before failing.
+        wa.invalidate(args.contentId, args.courseId);
+        continue;
+      }
+      throw err;
+    }
     let html: string;
     try {
       html = await wa.html(launch.assignmentUrl);
@@ -39,6 +49,15 @@ async function loadAssignment(args: AssignmentArgs): Promise<LoadedAssignment> {
     }
     const page = parseAssignmentPage(html);
     if (page.questions.length > 0) return { wa, launch, page, html };
+    if (page.questions.length === 0 && looksLikeWebAssignLogin(html)) {
+      if (attempt === 0) {
+        wa.invalidate(args.contentId, args.courseId);
+        continue;
+      }
+      throw new BlackboardError('SESSION_EXPIRED', 'WebAssign returned a sign-in page instead of the assignment.', {
+        hint: 'The WebAssign session lapsed and a re-launch did not fix it. Retry once; if it persists, run `blackboard-mcp auth login`.',
+      });
+    }
     if (attempt === 0) {
       wa.invalidate(args.contentId, args.courseId);
       continue;

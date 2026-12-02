@@ -16,6 +16,15 @@ const MAX_PROMPT_CHARS = 60_000;
  * result instead of breaking the MCP server.
  */
 
+/** True when a 200 response is actually a sign-in or interstitial page. */
+export function looksLikeWebAssignLogin(html: string): boolean {
+  if (html.length > 200_000) return false;
+  return (
+    /wa-auth|setLoginContext|oauth2\/login/i.test(html) ||
+    /<input\b[^>]*type\s*=\s*["']password["']/i.test(html)
+  );
+}
+
 export interface WaStep {
   index: number;
   text: string;

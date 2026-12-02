@@ -103,7 +103,7 @@ function hopError(hops: LaunchHop[], message: string, detail?: string): Blackboa
   const chain = hops.map((h) => `${h.method} ${h.url} -> ${h.status}`).join('\n');
   return new BlackboardError('UPSTREAM', message, {
     detail: detail ? `${detail}\n\nchain:\n${chain}` : `chain:\n${chain}`,
-    hint: 'Run `blackboard-mcp auth login` after signing in to Blackboard and Cengage in your browser, then retry. If this persists, run `blackboard-mcp webassign probe <courseId> <contentId>` and include the chain.',
+    hint: 'Retry once: a stalled handoff is usually transient. If it repeats, run `blackboard-mcp auth login` and try again. Use `blackboard-mcp webassign probe <courseId> <contentId>` for the full chain.',
   });
 }
 

@@ -21,6 +21,25 @@ export function answerEntry(
   };
 }
 
+/**
+ * A 3xx on a write usually means a concurrent request used a stale CSRF token.
+ * Requests are serialised per process, so the actionable advice is to retry
+ * sequentially rather than in parallel.
+ */
+function writeFailure(kind: string, res: Response, detail: string): BlackboardError {
+  if (res.status >= 301 && res.status <= 303) {
+    return new BlackboardError('UPSTREAM', `WebAssign answered ${res.status} to a ${kind}.`, {
+      status: res.status,
+      detail,
+      hint: 'This usually means a concurrent write used a stale CSRF token. Requests are serialised per process, so retry sequentially rather than in parallel.',
+    });
+  }
+  return new BlackboardError('UPSTREAM', `WebAssign ${kind} failed with HTTP ${res.status}.`, {
+    status: res.status,
+    detail,
+  });
+}
+
 function assertWrites(wa: WebAssignSession): void {
   if (!wa.client.config.allowWrites) {
     throw new BlackboardError('FORBIDDEN', 'Writes are disabled on this server.', {
@@ -100,10 +119,7 @@ export async function autosave(
   });
   const body = await res.text();
   if (!res.ok) {
-    throw new BlackboardError('UPSTREAM', `WebAssign autosave failed with HTTP ${res.status}.`, {
-      status: res.status,
-      detail: body.slice(0, 300),
-    });
+    throw writeFailure('autosave', res, body.slice(0, 300));
   }
   try {
     const parsed = JSON.parse(body) as {
@@ -146,10 +162,7 @@ export async function submitAnswer(
   const res = await wa.request(url, { method: 'POST', body: form });
   const html = await res.text();
   if (!res.ok) {
-    throw new BlackboardError('UPSTREAM', `WebAssign submit failed with HTTP ${res.status}.`, {
-      status: res.status,
-      detail: html.slice(0, 300),
-    });
+    throw writeFailure('submit', res, html.slice(0, 300));
   }
   return html;
 }
@@ -179,10 +192,7 @@ export async function advanceTutorial(
   const res = await wa.request(url, { method: 'POST', body: form });
   const html = await res.text();
   if (!res.ok) {
-    throw new BlackboardError('UPSTREAM', `WebAssign tutorial step failed with HTTP ${res.status}.`, {
-      status: res.status,
-      detail: html.slice(0, 300),
-    });
+    throw writeFailure('tutorial step', res, html.slice(0, 300));
   }
   return html;
 }

@@ -289,6 +289,7 @@ export function registerWebAssignTools(server: McpServer): void {
         maxChars: z.number().int().min(200).max(60000).optional().describe('Character budget per question. Default 8000.'),
         fromQuestion: z.number().int().min(1).optional().describe('First question to show. Default 1.'),
         maxQuestions: z.number().int().min(1).max(50).optional().describe('Questions per call. Default 10.'),
+        lastStepOnly: z.boolean().optional().describe('Print only the last revealed tutorial step instead of the whole question text.'),
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
@@ -304,7 +305,7 @@ export function registerWebAssignTools(server: McpServer): void {
         table([
           { field: 'deployment', value: page.deploymentId },
           { field: 'due', value: page.dueDate },
-          { field: 'score', value: page.totalScore === undefined ? undefined : `${page.totalScore}/${page.totalPossible ?? '?'}` },
+          { field: 'assignment total', value: 'use wa_list_assignments (authoritative)' },
           { field: 'attempts', value: `${page.questions.filter((q) => q.exhausted).length} of ${page.questions.length} questions exhausted` },
           {
             field: 'tutorial steps',
@@ -320,13 +321,14 @@ export function registerWebAssignTools(server: McpServer): void {
         ]),
       ];
       for (const q of visible) {
-        const promptText = q.prompt.length > budget ? `${q.prompt.slice(0, budget)}…` : q.prompt;
+        const baseText = args.lastStepOnly === true && q.lastStep ? q.lastStep.text : q.prompt;
+        const promptText = baseText.length > budget ? `${baseText.slice(0, budget)}…` : baseText;
         const line = [
           '',
-          `## ${q.title} — attempts ${attemptText(q.attemptsUsed, q.attemptsMax)}${q.exhausted ? ' (EXHAUSTED)' : ''}`,
+          `## ${q.title} — score ${q.points ?? '-'}/${q.possible ?? '-'} · attempts ${attemptText(q.attemptsUsed, q.attemptsMax)}${q.exhausted ? ' (EXHAUSTED)' : ''}`,
           '',
           promptText,
-          ...(q.prompt.length > budget
+          ...(baseText.length > budget
             ? ['', `_Question text shortened to ${budget} characters. Call again with a larger maxChars to read the rest._`]
             : []),
           ...(q.awaitingStart
@@ -933,7 +935,7 @@ export function registerWebAssignTools(server: McpServer): void {
                   { field: 'tutorial_complete', value: 'true' },
                   { field: 'boxes graded', value: `${graded.length}/${activeParts.length}` },
                   { field: 'last step', value: refreshed?.lastStep?.index },
-                  { field: 'score', value: currentPage.totalScore === undefined ? undefined : `${currentPage.totalScore}/${currentPage.totalPossible ?? '?'}` },
+                  { field: 'score', value: refreshed?.points === undefined ? undefined : `${refreshed.points}/${refreshed.possible ?? '?'}` },
                 ]),
                 '',
                 '_All visible boxes carry a mark. Nothing further to advance; this is the final step._',

@@ -119,8 +119,12 @@ export interface WaPage {
   csrfToken?: string;
   stamp?: string;
   dueDate?: string;
-  totalScore?: number;
-  totalPossible?: number;
+  /**
+   * These come from the first question's summary when the page has no
+   * assignment-level display block. They are NOT the assignment total.
+   */
+  firstQuestionScore?: number;
+  firstQuestionPossible?: number;
   questions: WaQuestion[];
 }
 
@@ -667,7 +671,7 @@ export function parseAssignmentPage(html: string): WaPage {
       points: numberOrUndefined(display?.score),
       possible: numberOrUndefined(display?.total),
       ...countsOf(overall.used, overall.max),
-      title: `Question ${position}${typeof display?.code === 'string' ? ` · ${display.code}` : ''}`,
+      title: `Question ${position + 1}${typeof display?.code === 'string' ? ` · ${display.code}` : ''}`,
       prompt,
       steps,
       lastStep: steps.length > 0 ? steps[steps.length - 1] : undefined,
@@ -677,8 +681,8 @@ export function parseAssignmentPage(html: string): WaPage {
   }
 
   const totals = jsonAttr(dataAttr('data-assignment-Display', html));
-  page.totalScore = numberOrUndefined(totals?.score) ?? numberOrUndefined(summaryOf(html)?.score);
-  page.totalPossible = numberOrUndefined(totals?.total) ?? numberOrUndefined(summaryOf(html)?.total);
+  page.firstQuestionScore = numberOrUndefined(totals?.score) ?? numberOrUndefined(summaryOf(html)?.score);
+  page.firstQuestionPossible = numberOrUndefined(totals?.total) ?? numberOrUndefined(summaryOf(html)?.total);
   page.dueDate =
     (typeof ayt?.due_date === 'string' ? ayt.due_date : undefined) ??
     /name=['"]due_date['"][^>]*value=['"]([^'"]+)['"]/.exec(html)?.[1];

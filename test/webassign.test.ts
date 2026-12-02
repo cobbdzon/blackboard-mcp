@@ -5,7 +5,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CookieJar } from 'tough-cookie';
 
-import { parseAssignmentPage, parseAttempts, extractNextStep, extractTutorialTokens, planTutorialStep, splitSteps } from '../dist/webassign/page.js';
+import { parseAssignmentPage, parseAttempts, extractNextStep, extractTutorialTokens, planTutorialStep, splitSteps, renderWaMath, looksLikeWebAssignLogin } from '../dist/webassign/page.js';
 import { parseLaunchForm, WebAssignSession, isWebAssignLoginRedirect } from '../dist/webassign/launch.js';
 import { isLaunchHost, isWebAssignHost } from '../dist/webassign/hosts.js';
 import { assertAttemptsAvailable } from '../dist/webassign/client.js';
@@ -376,5 +376,47 @@ describe('webassign tutorial step text', () => {
   test('an unrevealed step is absent', () => {
     assert.ok(!question.steps.some((s) => s.index === 4));
     assert.ok(!splitSteps(question.prompt).some((s) => s.index === 4));
+  });
+});
+
+describe('webassign math rendering', () => {
+  const page = parseAssignmentPage(fixture('math-render.html'));
+  const prompt = page.questions[0]!.prompt;
+
+  test('a fraction renders as a quotient', () => {
+    assert.match(prompt, /\(\(1\)\)\/\(\(2 \+ e\^\(x\)\)\)/);
+  });
+
+  test('exponents are not dropped', () => {
+    assert.match(prompt, /\^\(x\)/);
+  });
+
+  test('parenthesis tables survive as brackets', () => {
+    const html =
+      "<table class='watexparenleft'><tr><td></td></tr></table>x" +
+      "<table class='watexparenright'><tr><td></td></tr></table>";
+    assert.equal(renderWaMath(html), '(x)');
+  });
+
+  test('the renderer is idempotent on flat text', () => {
+    const flat = 'Solve y = 1 + x';
+    assert.equal(renderWaMath(flat), flat);
+  });
+
+  test('a sign-in page is recognised, a real question is not', () => {
+    assert.equal(looksLikeWebAssignLogin('<html><a href="/wa-auth/login">Sign in</a></html>'), true);
+    assert.equal(looksLikeWebAssignLogin(prompt), false);
+  });
+
+  test('a fully marked tutorial is complete', () => {
+    const html = `<div id="question7000009_0">
+      <div data-question-Display='{&quot;questionID&quot;:&quot;7000009&quot;,&quot;summary&quot;:{&quot;parts&quot;:[{&quot;submissions&quot;:1,&quot;totalSubmissions&quot;:5,&quot;scoreState&quot;:&quot;full_credit&quot;}]}}'></div>
+      <div class="studentQuestionContent">Step 1 Done.</div>
+      <input name='RA_7000009_0_0_7000600' value='ok' />
+      <span id='RA_7000009_0_0_7000600_mark' class='waMark single mCorrect'></span>
+    </div>`;
+    const q = parseAssignmentPage(html).questions[0]!;
+    assert.equal(q.steps.length, 1);
+    assert.ok(q.parts.every((p) => p.mark === 'correct'));
   });
 });

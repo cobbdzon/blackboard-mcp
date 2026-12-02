@@ -287,7 +287,17 @@ export function registerWebAssignTools(server: McpServer): void {
           { field: 'due', value: page.dueDate },
           { field: 'score', value: page.totalScore === undefined ? undefined : `${page.totalScore}/${page.totalPossible ?? '?'}` },
           { field: 'attempts', value: `${page.questions.filter((q) => q.exhausted).length} of ${page.questions.length} questions exhausted` },
-          { field: 'tutorial steps', value: extractTutorialTokens(html).map((t) => `${t.step} (${t.source})`).join(', ') || undefined },
+          {
+            field: 'tutorial steps',
+            value:
+              page.questions
+                .flatMap((q) =>
+                  extractTutorialTokens(html, q.questionId).map(
+                    (t) => `${q.code ?? q.questionId} → ${t.step} (${t.source})`,
+                  ),
+                )
+                .join(', ') || undefined,
+          },
         ]),
       ];
       for (const q of visible) {
@@ -666,6 +676,52 @@ export function registerWebAssignTools(server: McpServer): void {
             : '_No step text in the returned page._',
           '',
           '_Call wa_get_assignment for the rest of the step text before answering._',
+        ].join('\n'),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'wa_tutorial_status',
+    {
+      title: 'Check one WebAssign tutorial step',
+      description:
+        'Read-only view of a single tutorial: whether it has started, the last revealed step text, the active and ungraded boxes, and the step tokens. Reading this tool never consumes an attempt.',
+      inputSchema: {
+        courseId: z.string().describe('Blackboard course id, e.g. "_12345_1".'),
+        contentId: z.string().describe('Blackboard content id of the blti-link item.'),
+        questionCodeOrId: z.string().describe('Question code or question id of the tutorial.'),
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    guard('wa_tutorial_status', async (args) => {
+      const { page, html } = await loadAssignment(args);
+      const question = findQuestion(page, args.questionCodeOrId);
+      const tokens = extractTutorialTokens(html, question.questionId);
+      const plan = planTutorialStep(question, [], tokens);
+      const active = question.parts.filter((p) => p.enabled !== false);
+      const ungraded = active.filter((p) => !p.mark);
+      return text(
+        [
+          `# ${question.code ?? question.questionId}`,
+          '',
+          table([
+            { field: 'not_started', value: plan.notStarted ? 'true' : undefined },
+            { field: 'awaiting_start', value: question.awaitingStart },
+            { field: 'rendered_steps', value: question.steps.length },
+            { field: 'last_step', value: question.lastStep?.index },
+            { field: 'active_boxes', value: active.map((p) => p.box).join(', ') || '(none)' },
+            { field: 'ungraded_boxes', value: ungraded.map((p) => p.box).join(', ') || '(none)' },
+            { field: 'next_tokens', value: tokens.map((t) => t.step).join(', ') || '(none)' },
+            {
+              field: 'tutorial_complete',
+              value: active.length > 0 && ungraded.length === 0 ? 'true' : undefined,
+            },
+          ]),
+          '',
+          question.lastStep ? `Step ${question.lastStep.index}: ${question.lastStep.text}` : '_No step rendered yet._',
+          '',
+          '_Reading this tool does not consume an attempt._',
         ].join('\n'),
       );
     }),

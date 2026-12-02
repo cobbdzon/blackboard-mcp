@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { BlackboardError } from '../lib/errors.js';
 import { WebAssignSession, type WebAssignLaunch } from '../webassign/launch.js';
+import { expand } from '../client/endpoints.js';
 import { parseAssignmentPage, extractTutorialTokens, planTutorialStep, looksLikeWebAssignLogin, type WaPage, type WaPart, type WaQuestion } from '../webassign/page.js';
 import { advanceTutorial, answerEntry, assertAttemptsAvailable, autosave, submitAnswer } from '../webassign/client.js';
 import { assertWritesEnabled, getClient, guard, text, table, relativeDue } from './helpers.js';
@@ -729,6 +730,75 @@ export function registerWebAssignTools(server: McpServer): void {
             : '_No step text in the returned page._',
           '',
           '_Call wa_get_assignment for the rest of the step text before answering._',
+        ].join('\n'),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'wa_grade_sync_status',
+    {
+      title: 'Check WebAssign to Blackboard grade passback',
+      description:
+        'Compares the WebAssign score with the matching Blackboard gradebook column. Read-only. Useful when WebAssign shows full credit but Blackboard still reports no submission: that usually means LTI passback has not arrived yet.',
+      inputSchema: {
+        courseId: z.string().describe('Blackboard course id, e.g. "_12345_1".'),
+        contentId: z.string().describe('Blackboard content id of the blti-link item.'),
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    guard('wa_grade_sync_status', async (args) => {
+      const client = await getClient();
+      const { page } = await loadAssignment(args);
+      const item = await client.http.json<{
+        contentDetail?: Record<string, Record<string, unknown>>;
+      }>({
+        path: expand('content', { courseId: args.courseId, contentId: args.contentId }),
+      });
+      const detail = item.contentDetail?.['resource/x-bb-blti-link'];
+      const column = detail?.gradingColumn && typeof detail.gradingColumn === 'object'
+        ? (detail.gradingColumn as { id?: string; possible?: number })
+        : undefined;
+      const columnId = column?.id;
+
+      let bbScore: number | undefined;
+      let status = 'no submission';
+      let lookup = 'column not found in the LTI item';
+      if (columnId) {
+        lookup = columnId;
+        const grades = await client.getColumnGrades(args.courseId, columnId);
+        const grade = grades[0];
+        if (grade) {
+          status = grade.status ?? 'unknown';
+          bbScore = grade.effectiveScore ?? grade.manualScore ?? grade.displayGrade?.score;
+        }
+      }
+
+      const waScore = page.firstQuestionScore;
+      let verdict = 'awaiting passback';
+      if (!columnId) verdict = 'no grade column linked to this item';
+      else if (bbScore === undefined) verdict = 'WebAssign has a score; Blackboard has no grade row yet';
+      else if (waScore !== undefined && Math.abs(bbScore - waScore) < 0.01) verdict = 'synced';
+      else if (bbScore === 0) verdict = 'Blackboard has a zero; passback has not landed yet';
+      else verdict = 'mismatch';
+
+      return text(
+        [
+          '# WebAssign grade passback',
+          '',
+          table([
+            { field: 'courseId', value: args.courseId },
+            { field: 'contentId', value: args.contentId },
+            { field: 'blackboard column', value: lookup },
+            { field: 'blackboard status', value: status },
+            { field: 'blackboard score', value: bbScore },
+            { field: 'webassign visible score', value: waScore },
+            { field: 'verdict', value: verdict },
+          ]),
+          '',
+          'The WebAssign score here is taken from the first question displayed, not the assignment total. `wa_list_assignments` reports the assignment score. Blackboard LTI passback can lag well beyond a minute, so a missing grade row is not proof the work was not graded.',
+          '',
+          '_No attempt was consumed._',
         ].join('\n'),
       );
     }),

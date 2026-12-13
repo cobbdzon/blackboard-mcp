@@ -59,6 +59,8 @@ export interface DashboardLaunch {
 
 export interface DashboardSection {
   title: string;
+  /** Presentation kind classified once from the visualisation title. */
+  kind: SectionKind;
   type: string;
   queryUuid: string;
   rows: Array<Record<string, unknown>>;
@@ -496,8 +498,10 @@ export class StudentDashboardSession {
             courseId: opts.courseId,
           });
           const rows = await this.query(queryUuid, params, opts.placementId);
+          const title = viz.title ?? vizIds[i] ?? 'Visualization';
           return {
-            title: viz.title ?? vizIds[i] ?? 'Visualization',
+            title,
+            kind: classifySection(title),
             type: viz.type ?? 'unknown',
             queryUuid,
             rows,

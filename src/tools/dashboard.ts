@@ -3,9 +3,10 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { getClient, guard, text, table, clip } from './helpers.js';
 import {
   StudentDashboardSession,
-  classifySection,
   DEFAULT_DASHBOARD_PLACEMENT_ID,
+  type DashboardData,
   type DashboardSection,
+  type SectionKind,
 } from '../dashboard/client.js';
 import { BlackboardError } from '../lib/errors.js';
 import { decodeEntities } from '../lib/extract.js';
@@ -43,6 +44,156 @@ function genericRows(rows: Array<Record<string, unknown>>, limit: number) {
     }
     return out;
   });
+}
+
+const ASSIGNMENT_LISTS: Partial<Record<SectionKind, { heading: string; withGrade: boolean }>> = {
+  late: { heading: 'Late assignments', withGrade: false },
+  completed: { heading: 'Completed assignments', withGrade: true },
+  uncompleted: { heading: 'Uncompleted assignments', withGrade: false },
+};
+
+/**
+ * Renders a fetched dashboard to markdown. Pure (no client, no network) so
+ * the section dispatch can be unit-tested. Sections arrive with their kind
+ * already classified by the dashboard client; the first section of each
+ * header kind feeds the header facts, the body kinds render in a fixed
+ * order, and anything left over — tenant-renamed widgets, or extra sections
+ * sharing a kind — renders generically rather than disappearing. Decorative
+ * `title` widgets (student-name banners) are the only kind skipped.
+ */
+export function renderDashboard(
+  data: DashboardData,
+  opts: { humanCourseId?: string; courseLabelText?: string; limit: number; placementId: string },
+): string {
+  const { limit } = opts;
+  const firstByKind = new Map<SectionKind, DashboardSection>();
+  for (const s of data.sections) {
+    if (!firstByKind.has(s.kind)) firstByKind.set(s.kind, s);
+  }
+  const rendered = new Set<DashboardSection>();
+  const take = (kind: SectionKind): DashboardSection | undefined => {
+    const s = firstByKind.get(kind);
+    if (s) rendered.add(s);
+    return s;
+  };
+
+  const lines: string[] = [
+    opts.humanCourseId
+      ? `# Student dashboard — ${opts.courseLabelText ? `${opts.courseLabelText} ` : ''}(${opts.humanCourseId})`
+      : '# Student dashboard',
+    '',
+  ];
+
+  // Due counts (overview) live in a single row.
+  const counts = take('dueToday')?.rows[0] ?? take('dueTomorrow')?.rows[0];
+  if (counts) {
+    const today = num(counts['cnt_today'] ?? counts['today']);
+    const tomorrow = num(counts['cnt_tomorrow'] ?? counts['tomorrow']);
+    if (today !== undefined || tomorrow !== undefined) {
+      lines.push(`Due today: **${today ?? '?'}** · Due tomorrow: **${tomorrow ?? '?'}**`, '');
+    }
+  }
+
+  const courseTitle = take('courseTitle')?.rows[0];
+  if (courseTitle) {
+    const facts: Array<Record<string, string | number | undefined>> = [];
+    const push = (field: string, value: unknown) => {
+      const v = plain(value);
+      if (v) facts.push({ field, value: clip(v, 120) });
+    };
+    push('student', courseTitle['student_name']);
+    push('course', courseTitle['course_name']);
+    push('grade', courseTitle['grade']);
+    push('calculated grade', courseTitle['calculated grade']);
+    if (!plain(courseTitle['grade'])) push('note', courseTitle['title']);
+    if (facts.length) lines.push(table(facts), '');
+  }
+
+  const progressSummary = take('progressSummary')?.rows[0];
+  if (progressSummary) {
+    const summary = clip(
+      [plain(progressSummary['header']), plain(progressSummary['legend'])].filter(Boolean).join(' — '),
+      300,
+    );
+    if (summary) lines.push(summary, '');
+  }
+
+  const progressByCourse = take('progressByCourse');
+  if (progressByCourse) {
+    const rows = [...progressByCourse.rows].sort(
+      (a, b) => (num(a['percent']) ?? 101) - (num(b['percent']) ?? 101),
+    );
+    lines.push(
+      `## Assignment progress by course (${rows.length})`,
+      '',
+      table(
+        rows.slice(0, limit).map((r) => ({
+          course: clip(plain(r['course_name']), 45),
+          code: clip(plain(r['course_id']), 30),
+          percent: num(r['percent']),
+          done: r['total'] !== undefined ? `${plain(r['complete'])}/${plain(r['total'])}` : plain(r['complete']),
+          late: num(r['late']),
+          upcoming: num(r['upcoming']),
+          remaining: num(r['remaining']),
+        })),
+      ),
+      rows.length > limit ? `\n_Showing ${limit} of ${rows.length}; raise limit._` : '',
+      '',
+    );
+  }
+
+  const next7 = take('next7Days');
+  if (next7) {
+    lines.push(
+      `## Due in the next 7 days (${next7.rows.length})`,
+      '',
+      next7.rows.length
+        ? table(
+            next7.rows.slice(0, limit).map((r) => ({
+              title: clip(plain(r['title']), 45),
+              course: clip(plain(r['course_name']) || plain(r['course_id']), 35),
+              due: plain(r['due_date']),
+              points: num(r['possible']),
+            })),
+          )
+        : '_Nothing due in the next 7 days._',
+      '',
+    );
+  }
+
+  for (const kind of ['late', 'completed', 'uncompleted'] as SectionKind[]) {
+    const s = take(kind);
+    const spec = ASSIGNMENT_LISTS[kind];
+    if (!s || !spec) continue;
+    lines.push(
+      `## ${spec.heading} (${s.rows.length})`,
+      '',
+      s.rows.length
+        ? table(
+            s.rows.slice(0, limit).map((r) => ({
+              title: clip(plain(r['title']), 50),
+              ...(spec.withGrade ? { grade: r['grade'] === null || r['grade'] === undefined ? undefined : plain(r['grade']) } : {}),
+              due: plain(r['due_date']),
+              points: num(r['possible']),
+            })),
+          )
+        : '_None._',
+      '',
+    );
+  }
+
+  // Anything not dispatched above — tenant-renamed widgets and extra
+  // sections sharing a handled kind — lands here rather than disappearing.
+  for (const s of data.sections) {
+    if (rendered.has(s)) continue;
+    if (s.kind === 'title') continue; // decorative heading widgets (student name banners)
+    lines.push(`## ${s.title} (${s.rows.length})`, '', table(genericRows(s.rows, limit)), '');
+  }
+
+  lines.push(
+    `_Source: "${data.dashboardTitle}" dashboard via consulting-central queries (LTI placement ${opts.placementId})._`,
+  );
+  return lines.join('\n');
 }
 
 export function registerDashboardTools(server: McpServer): void {
@@ -107,141 +258,14 @@ export function registerDashboardTools(server: McpServer): void {
         courseId: humanCourseId,
       });
 
-      const byKind = new Map<string, DashboardSection>();
-      for (const section of data.sections) {
-        const kind = classifySection(section.title);
-        if (!byKind.has(kind)) byKind.set(kind, section);
-      }
-      const section = (kind: string) => byKind.get(kind);
-
-      const lines: string[] = [
-        humanCourseId
-          ? `# Student dashboard — ${courseLabelText ? `${courseLabelText} ` : ''}(${humanCourseId})`
-          : '# Student dashboard',
-        '',
-      ];
-
-      // Due counts (overview) and grade line (course) both live in single rows.
-      const counts = section('dueToday')?.rows[0] ?? section('dueTomorrow')?.rows[0];
-      if (counts) {
-        const today = num(counts['cnt_today'] ?? counts['today']);
-        const tomorrow = num(counts['cnt_tomorrow'] ?? counts['tomorrow']);
-        if (today !== undefined || tomorrow !== undefined) {
-          lines.push(`Due today: **${today ?? '?'}** · Due tomorrow: **${tomorrow ?? '?'}**`, '');
-        }
-      }
-
-      const courseTitle = section('courseTitle')?.rows[0];
-      if (courseTitle) {
-        const facts: Array<Record<string, string | number | undefined>> = [];
-        const push = (field: string, value: unknown) => {
-          const v = plain(value);
-          if (v) facts.push({ field, value: clip(v, 120) });
-        };
-        push('student', courseTitle['student_name']);
-        push('course', courseTitle['course_name']);
-        push('grade', courseTitle['grade']);
-        push('calculated grade', courseTitle['calculated grade']);
-        if (!plain(courseTitle['grade'])) push('note', courseTitle['title']);
-        if (facts.length) lines.push(table(facts), '');
-      }
-
-      const progressSummary = section('progressSummary')?.rows[0];
-      if (progressSummary) {
-        const summary = clip(
-          [plain(progressSummary['header']), plain(progressSummary['legend'])].filter(Boolean).join(' — '),
-          300,
-        );
-        if (summary) lines.push(summary, '');
-      }
-
-      const handled = new Set(['dueToday', 'dueTomorrow', 'courseTitle', 'progressSummary']);
-
-      const progressByCourse = section('progressByCourse');
-      if (progressByCourse) {
-        handled.add('progressByCourse');
-        const rows = [...progressByCourse.rows].sort(
-          (a, b) => (num(a['percent']) ?? 101) - (num(b['percent']) ?? 101),
-        );
-        lines.push(
-          `## Assignment progress by course (${rows.length})`,
-          '',
-          table(
-            rows.slice(0, limit).map((r) => ({
-              course: clip(plain(r['course_name']), 45),
-              code: clip(plain(r['course_id']), 30),
-              percent: num(r['percent']),
-              done: r['total'] !== undefined ? `${plain(r['complete'])}/${plain(r['total'])}` : plain(r['complete']),
-              late: num(r['late']),
-              upcoming: num(r['upcoming']),
-              remaining: num(r['remaining']),
-            })),
-          ),
-          rows.length > limit ? `\n_Showing ${limit} of ${rows.length}; raise limit._` : '',
-          '',
-        );
-      }
-
-      const next7 = section('next7Days');
-      if (next7) {
-        handled.add('next7Days');
-        lines.push(
-          `## Due in the next 7 days (${next7.rows.length})`,
-          '',
-          next7.rows.length
-            ? table(
-                next7.rows.slice(0, limit).map((r) => ({
-                  title: clip(plain(r['title']), 45),
-                  course: clip(plain(r['course_name']) || plain(r['course_id']), 35),
-                  due: plain(r['due_date']),
-                  points: num(r['possible']),
-                })),
-              )
-            : '_Nothing due in the next 7 days._',
-          '',
-        );
-      }
-
-      const assignmentList = (
-        kind: 'late' | 'completed' | 'uncompleted',
-        heading: string,
-        withGrade: boolean,
-      ) => {
-        const s = section(kind);
-        if (!s) return;
-        handled.add(kind);
-        lines.push(
-          `## ${heading} (${s.rows.length})`,
-          '',
-          s.rows.length
-            ? table(
-                s.rows.slice(0, limit).map((r) => ({
-                  title: clip(plain(r['title']), 50),
-                  ...(withGrade ? { grade: r['grade'] === null || r['grade'] === undefined ? undefined : plain(r['grade']) } : {}),
-                  due: plain(r['due_date']),
-                  points: num(r['possible']),
-                })),
-              )
-            : '_None._',
-          '',
-        );
-      };
-      assignmentList('late', 'Late assignments', false);
-      assignmentList('completed', 'Completed assignments', true);
-      assignmentList('uncompleted', 'Uncompleted assignments', false);
-
-      // Anything tenant-renamed lands here rather than disappearing.
-      for (const s of data.sections) {
-        if (handled.has(classifySection(s.title))) continue;
-        const kind = classifySection(s.title);
-        if (kind === 'title') continue; // decorative heading widgets (student name banners)
-        lines.push(`## ${s.title} (${s.rows.length})`, '', table(genericRows(s.rows, limit)), '');
-      }
-
-      lines.push(
-        `_Source: "${data.dashboardTitle}" dashboard via consulting-central queries (LTI placement ${launch.placementId})._`,
+      return text(
+        renderDashboard(data, {
+          humanCourseId,
+          courseLabelText,
+          limit,
+          placementId: launch.placementId,
+        }),
       );
-      return text(lines.filter((l) => l !== undefined).join('\n'));
     }),
   );
 

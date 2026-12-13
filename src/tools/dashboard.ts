@@ -9,7 +9,7 @@ import {
   type SectionKind,
 } from '../dashboard/client.js';
 import { BlackboardError } from '../lib/errors.js';
-import { decodeEntities } from '../lib/extract.js';
+import { stripHtml, numberOrUndefined } from '../lib/extract.js';
 
 /**
  * Tools for the consulting-central "Student Dashboard" LTI app — the
@@ -20,26 +20,11 @@ import { decodeEntities } from '../lib/extract.js';
  * late/completed/uncompleted lists) in one signed call each.
  */
 
-/** Strips the HTML the dashboard widgets embed in cells (links, icons). */
-function plain(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  const raw = typeof value === 'string' ? value : String(value);
-  return decodeEntities(raw.replace(/<[^>]+>/g, ' '))
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function num(value: unknown): number | undefined {
-  if (value === null || value === undefined || value === '') return undefined;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : undefined;
-}
-
 function genericRows(rows: Array<Record<string, unknown>>, limit: number) {
   return rows.slice(0, limit).map((row) => {
     const out: Record<string, string | number | undefined> = {};
     for (const key of Object.keys(row).slice(0, 8)) {
-      const v = plain(row[key]);
+      const v = stripHtml(row[key]);
       if (v) out[key] = clip(v, 80);
     }
     return out;
@@ -87,8 +72,8 @@ export function renderDashboard(
   // Due counts (overview) live in a single row.
   const counts = take('dueToday')?.rows[0] ?? take('dueTomorrow')?.rows[0];
   if (counts) {
-    const today = num(counts['cnt_today'] ?? counts['today']);
-    const tomorrow = num(counts['cnt_tomorrow'] ?? counts['tomorrow']);
+    const today = numberOrUndefined(counts['cnt_today'] ?? counts['today']);
+    const tomorrow = numberOrUndefined(counts['cnt_tomorrow'] ?? counts['tomorrow']);
     if (today !== undefined || tomorrow !== undefined) {
       lines.push(`Due today: **${today ?? '?'}** · Due tomorrow: **${tomorrow ?? '?'}**`, '');
     }
@@ -98,21 +83,21 @@ export function renderDashboard(
   if (courseTitle) {
     const facts: Array<Record<string, string | number | undefined>> = [];
     const push = (field: string, value: unknown) => {
-      const v = plain(value);
+      const v = stripHtml(value);
       if (v) facts.push({ field, value: clip(v, 120) });
     };
     push('student', courseTitle['student_name']);
     push('course', courseTitle['course_name']);
     push('grade', courseTitle['grade']);
     push('calculated grade', courseTitle['calculated grade']);
-    if (!plain(courseTitle['grade'])) push('note', courseTitle['title']);
+    if (!stripHtml(courseTitle['grade'])) push('note', courseTitle['title']);
     if (facts.length) lines.push(table(facts), '');
   }
 
   const progressSummary = take('progressSummary')?.rows[0];
   if (progressSummary) {
     const summary = clip(
-      [plain(progressSummary['header']), plain(progressSummary['legend'])].filter(Boolean).join(' — '),
+      [stripHtml(progressSummary['header']), stripHtml(progressSummary['legend'])].filter(Boolean).join(' — '),
       300,
     );
     if (summary) lines.push(summary, '');
@@ -121,20 +106,20 @@ export function renderDashboard(
   const progressByCourse = take('progressByCourse');
   if (progressByCourse) {
     const rows = [...progressByCourse.rows].sort(
-      (a, b) => (num(a['percent']) ?? 101) - (num(b['percent']) ?? 101),
+      (a, b) => (numberOrUndefined(a['percent']) ?? 101) - (numberOrUndefined(b['percent']) ?? 101),
     );
     lines.push(
       `## Assignment progress by course (${rows.length})`,
       '',
       table(
         rows.slice(0, limit).map((r) => ({
-          course: clip(plain(r['course_name']), 45),
-          code: clip(plain(r['course_id']), 30),
-          percent: num(r['percent']),
-          done: r['total'] !== undefined ? `${plain(r['complete'])}/${plain(r['total'])}` : plain(r['complete']),
-          late: num(r['late']),
-          upcoming: num(r['upcoming']),
-          remaining: num(r['remaining']),
+          course: clip(stripHtml(r['course_name']), 45),
+          code: clip(stripHtml(r['course_id']), 30),
+          percent: numberOrUndefined(r['percent']),
+          done: r['total'] !== undefined ? `${stripHtml(r['complete'])}/${stripHtml(r['total'])}` : stripHtml(r['complete']),
+          late: numberOrUndefined(r['late']),
+          upcoming: numberOrUndefined(r['upcoming']),
+          remaining: numberOrUndefined(r['remaining']),
         })),
       ),
       rows.length > limit ? `\n_Showing ${limit} of ${rows.length}; raise limit._` : '',
@@ -150,10 +135,10 @@ export function renderDashboard(
       next7.rows.length
         ? table(
             next7.rows.slice(0, limit).map((r) => ({
-              title: clip(plain(r['title']), 45),
-              course: clip(plain(r['course_name']) || plain(r['course_id']), 35),
-              due: plain(r['due_date']),
-              points: num(r['possible']),
+              title: clip(stripHtml(r['title']), 45),
+              course: clip(stripHtml(r['course_name']) || stripHtml(r['course_id']), 35),
+              due: stripHtml(r['due_date']),
+              points: numberOrUndefined(r['possible']),
             })),
           )
         : '_Nothing due in the next 7 days._',
@@ -171,10 +156,10 @@ export function renderDashboard(
       s.rows.length
         ? table(
             s.rows.slice(0, limit).map((r) => ({
-              title: clip(plain(r['title']), 50),
-              ...(spec.withGrade ? { grade: r['grade'] === null || r['grade'] === undefined ? undefined : plain(r['grade']) } : {}),
-              due: plain(r['due_date']),
-              points: num(r['possible']),
+              title: clip(stripHtml(r['title']), 50),
+              ...(spec.withGrade ? { grade: r['grade'] === null || r['grade'] === undefined ? undefined : stripHtml(r['grade']) } : {}),
+              due: stripHtml(r['due_date']),
+              points: numberOrUndefined(r['possible']),
             })),
           )
         : '_None._',

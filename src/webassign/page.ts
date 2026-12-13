@@ -1,4 +1,4 @@
-import { decodeEntities, htmlToText } from '../lib/extract.js';
+import { decodeEntities, htmlToText, numberOrUndefined } from '../lib/extract.js';
 
 /**
  * Safety valve, not a display limit. Real tutorial prompts run past 10k once
@@ -171,14 +171,6 @@ function attrBothQuotes(name: string): RegExp {
 
 function dataAttr(name: string, html: string): string | undefined {
   return attrBothQuotes(name).exec(html)?.[2];
-}
-
-function numberOrUndefined(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? value
-    : typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))
-      ? Number(value)
-      : undefined;
 }
 
 /**

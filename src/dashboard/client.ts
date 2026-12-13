@@ -1,6 +1,7 @@
 import type { BlackboardClient } from '../client/index.js';
 import { BlackboardError, toBlackboardError } from '../lib/errors.js';
-import { decodeEntities } from '../lib/extract.js';
+import { decodeEntities, findForm, type ParsedForm } from '../lib/extract.js';
+import { isBlackboardHost } from '../lib/hosts.js';
 import { log } from '../lib/logger.js';
 import { signOAuth1 } from './oauth1.js';
 
@@ -136,36 +137,17 @@ export function resolveQueryStringParams(
   return params;
 }
 
-interface LaunchForm {
-  action: string;
-  fields: Map<string, string>;
-}
-
 /**
  * Finds the LTI launch form (`bltiLaunchForm`) in a launchPlacement page: the
  * form carrying `oauth_consumer_key` + `oauth_signature` hidden fields, posted
  * to the tool provider by the browser.
  */
-export function parseDashboardLaunchForm(html: string, baseUrl: string): LaunchForm | null {
-  const formRe = /<form\b([^>]*)>([\s\S]*?)<\/form>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = formRe.exec(html)) !== null) {
-    const inner = match[2] ?? '';
-    const fields = new Map<string, string>();
-    let input: RegExpExecArray | null;
-    const inputRe = /<input\b[^>]*>/gi;
-    while ((input = inputRe.exec(inner)) !== null) {
-      const tag = input[0];
-      const name = /\bname\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1];
-      if (!name) continue;
-      fields.set(name, decodeEntities(/\bvalue\s*=\s*["']([\s\S]*?)["']/i.exec(tag)?.[1] ?? ''));
-    }
-    if (!fields.has('oauth_consumer_key') || !fields.has('oauth_signature')) continue;
-    const action = /\baction\s*=\s*["']([^"']*)["']/i.exec(match[1] ?? '')?.[1];
-    if (!action) continue;
-    return { action: new URL(decodeEntities(action), baseUrl).toString(), fields };
-  }
-  return null;
+export function parseDashboardLaunchForm(html: string, baseUrl: string): ParsedForm | null {
+  return findForm(
+    html,
+    baseUrl,
+    (form) => form.fields.has('oauth_consumer_key') && form.fields.has('oauth_signature'),
+  );
 }
 
 /**
@@ -310,7 +292,7 @@ export class StudentDashboardSession {
     // ever follow it to a Blackboard cloud host — never let a tenant page talk
     // us into sending the session somewhere else.
     const actionUrl = new URL(form.action);
-    if (!actionUrl.hostname.endsWith('.blackboard.com')) {
+    if (!isBlackboardHost(actionUrl.hostname)) {
       throw new BlackboardError('FORBIDDEN', `Refusing to launch to ${actionUrl.hostname}.`, {
         hint: 'The dashboard launch must go to a *.blackboard.com host.',
       });
@@ -355,7 +337,7 @@ export class StudentDashboardSession {
       });
     }
     const ccscHost = new URL(appProfile.ccscUrl).hostname;
-    if (!ccscHost.endsWith('.blackboard.com')) {
+    if (!isBlackboardHost(ccscHost)) {
       throw new BlackboardError('FORBIDDEN', `Refusing dashboard config URL on ${ccscHost}.`, {
         hint: 'CCSC config must stay on a *.blackboard.com host.',
       });

@@ -258,6 +258,92 @@ export function htmlToText(html: string): string {
   return out.trim();
 }
 
+/**
+ * Strips inline HTML from a single fragment or cell value (dashboard widgets
+ * embed links and icons in their values), decoding entities and collapsing
+ * whitespace. For prose documents use `htmlToText`, which preserves links
+ * and block structure; this is for short values where only the text matters.
+ */
+export function stripHtml(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  const raw = typeof value === 'string' ? value : String(value);
+  return decodeEntities(raw.replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Coerces a loosely-typed JSON cell to a finite number, or `undefined` when
+ * it is not numeric. Booleans and objects are not numbers, however
+ * `Number()` would treat them.
+ */
+export function numberOrUndefined(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return undefined;
+}
+
+export interface ParsedForm {
+  /** Absolute URL the form posts to. */
+  action: string;
+  method: 'POST' | 'GET';
+  fields: Map<string, string>;
+}
+
+/**
+ * Finds the first `<form>` in `html` that `recognise` accepts, returning its
+ * resolved action, method and hidden fields with HTML entities decoded.
+ *
+ * This is the one form scanner for the SSO, WebAssign and dashboard LTI
+ * handoffs: each caller supplies only its recogniser (which fields make a
+ * form a handoff worth submitting) plus, where needed, how to resolve an
+ * eccentric action. `actionFallback` covers forms whose action lives in
+ * inline JS (`fetch('…')`); `resolveAction` takes the entity-decoded raw
+ * action and returns the absolute URL.
+ */
+export function findForm(
+  html: string,
+  baseUrl: string,
+  recognise: (form: ParsedForm) => boolean,
+  opts: {
+    resolveAction?: (rawAction: string) => string;
+    actionFallback?: () => string | undefined;
+  } = {},
+): ParsedForm | null {
+  const formRe = /<form\b([^>]*)>([\s\S]*?)<\/form>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = formRe.exec(html)) !== null) {
+    const attrs = match[1] ?? '';
+    const inner = match[2] ?? '';
+    const fields = new Map<string, string>();
+    const inputRe = /<input\b[^>]*>/gi;
+    let input: RegExpExecArray | null;
+    while ((input = inputRe.exec(inner)) !== null) {
+      const tag = input[0];
+      const name = /\bname\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1];
+      if (!name) continue;
+      fields.set(name, decodeEntities(/\bvalue\s*=\s*["']([\s\S]*?)["']/i.exec(tag)?.[1] ?? ''));
+    }
+
+    let action = /\baction\s*=\s*["']([^"']*)["']/i.exec(attrs)?.[1];
+    if (!action) action = opts.actionFallback?.();
+    if (!action) continue;
+
+    const methodAttr = (/\bmethod\s*=\s*["']([^"']*)["']/i.exec(attrs)?.[1] ?? 'POST').toUpperCase();
+    const rawAction = decodeEntities(action);
+    const form: ParsedForm = {
+      action: opts.resolveAction ? opts.resolveAction(rawAction) : new URL(rawAction, baseUrl).toString(),
+      method: methodAttr === 'GET' ? 'GET' : 'POST',
+      fields,
+    };
+    if (recognise(form)) return form;
+  }
+  return null;
+}
+
 const NAMED_ENTITIES: Record<string, string> = {
   amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '-',
   mdash: '-', hellip: '...', lsquo: "'", rsquo: "'", ldquo: '"', rdquo: '"',

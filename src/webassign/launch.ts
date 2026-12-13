@@ -3,7 +3,7 @@ import type { BlackboardClient } from '../client/index.js';
 import type { BbContent } from '../client/types.js';
 import { expand } from '../client/endpoints.js';
 import { BlackboardError } from '../lib/errors.js';
-import { decodeEntities } from '../lib/extract.js';
+import { decodeEntities, findForm, type ParsedForm } from '../lib/extract.js';
 import { log } from '../lib/logger.js';
 import { isLaunchHost, isWebAssignHost, WEBASSIGN_ORIGIN } from './hosts.js';
 
@@ -28,16 +28,6 @@ export interface WebAssignLaunch {
   hops: LaunchHop[];
 }
 
-interface LaunchForm {
-  action: string;
-  method: 'POST' | 'GET';
-  fields: Map<string, string>;
-}
-
-function decodeAttr(value: string): string {
-  return decodeEntities(value).replace(/&apos;/g, "'");
-}
-
 /**
  * Finds a form the Cengage pages submit by themselves.
  *
@@ -46,50 +36,30 @@ function decodeAttr(value: string): string {
  * `contentForm` posted with `fetch()`, and a SAML form that carries only
  * `RelayState` in the visible markup. Both are recognised here.
  */
-export function parseLaunchForm(html: string, baseUrl: string): LaunchForm | null {
-  const formRe = /<form\b([^>]*)>([\s\S]*?)<\/form>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = formRe.exec(html)) !== null) {
-    const attrs = match[1] ?? '';
-    const inner = match[2] ?? '';
-    const fields = new Map<string, string>();
-    const inputRe = /<input\b[^>]*>/gi;
-    let input: RegExpExecArray | null;
-    while ((input = inputRe.exec(inner)) !== null) {
-      const tag = input[0];
-      const name = /\bname\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1];
-      if (!name) continue;
-      fields.set(name, decodeAttr(/\bvalue\s*=\s*["']([\s\S]*?)["']/i.exec(tag)?.[1] ?? ''));
-    }
-    if (fields.size === 0) continue;
-
-    let action = /\baction\s*=\s*["']([^"']*)["']/i.exec(attrs)?.[1];
-    if (!action) {
+export function parseLaunchForm(html: string, baseUrl: string): ParsedForm | null {
+  return findForm(
+    html,
+    baseUrl,
+    (form) => {
+      if (form.fields.size === 0) return false;
+      return (
+        ['signature', 'SAMLResponse', 'id_token', 'code', 'RelayState'].some((f) => form.fields.has(f)) ||
+        /launchBasicLTI|saml2/.test(form.action)
+      );
+    },
+    {
       // The gateway posts its signed LTI form with fetch() from inline JS.
-      action = /fetch\(\s*['"]([^'"]+)['"]/.exec(html)?.[1];
-    }
-    if (!action) continue;
-
-    const method = (/\bmethod\s*=\s*["']([^"']*)["']/i.exec(attrs)?.[1] ?? 'POST').toUpperCase();
-    const recognised =
-      ['signature', 'SAMLResponse', 'id_token', 'code', 'RelayState'].some((f) => fields.has(f)) ||
-      /launchBasicLTI|saml2/.test(action);
-    if (!recognised) continue;
-
-    // Cengage emits some handoffs as `//launchBasicLTI/...`, which a plain
-    // URL parse reads as a host named "launchbasiclti". It is a same-origin
-    // path, so normalise it before the allowlist check.
-    // Inline JS escapes the path as `\/launchBasicLTI/...`; a plain URL parse
-    // would read "launchbasiclti" as the host. Normalise it to a same-origin path.
-    const rawAction = decodeAttr(action).replace(/^\\+/, '');
-    const resolved = new URL(rawAction.startsWith('//') ? rawAction.slice(1) : rawAction, baseUrl);
-    return {
-      action: resolved.toString(),
-      method: method === 'GET' ? 'GET' : 'POST',
-      fields,
-    };
-  }
-  return null;
+      actionFallback: () => /fetch\(\s*['"]([^'"]+)['"]/.exec(html)?.[1],
+      // Cengage emits some handoffs as `//launchBasicLTI/...`, and inline JS
+      // escapes the path as `\/launchBasicLTI\/...`; a plain URL parse reads
+      // both as a host named "launchbasiclti". They are same-origin paths, so
+      // normalise before resolving.
+      resolveAction: (raw) => {
+        const cleaned = raw.replace(/^\\+/, '');
+        return new URL(cleaned.startsWith('//') ? cleaned.slice(1) : cleaned, baseUrl).toString();
+      },
+    },
+  );
 }
 
 /** A bare URL body is how the gateway hands off to `lmsbridge.gwy`. */

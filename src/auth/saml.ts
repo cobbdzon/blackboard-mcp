@@ -2,6 +2,7 @@ import { CookieJar } from 'tough-cookie';
 import { Session, extractXsrf } from './session.js';
 import { BlackboardError } from '../lib/errors.js';
 import { log, redact } from '../lib/logger.js';
+import { findForm, type ParsedForm } from '../lib/extract.js';
 
 /**
  * Silent session renewal by replaying the institution's SSO redirect chain.
@@ -267,75 +268,22 @@ const KNOWN_IDP_SUFFIXES = [
   'anthology.com',
 ];
 
-interface ParsedForm {
-  action: string;
-  method: 'POST' | 'GET';
-  fields: Map<string, string>;
-}
-
 /**
  * Finds a form the page submits by itself.
  *
  * SSO handoffs are always shaped this way: a form of hidden fields plus an
- * onload submit. We require a recognisable SSO field so an ordinary login form
- * is never mistaken for a handoff and blind-submitted.
+ * onload submit. We require both a recognisable SSO field and an auto-submit
+ * marker in the page, so an ordinary login form is never mistaken for a
+ * handoff and blind-submitted.
  */
 export function parseAutoSubmitForm(html: string, baseUrl: string): ParsedForm | null {
-  const formMatch = /<form\b([^>]*)>([\s\S]*?)<\/form>/i.exec(html);
-  if (!formMatch) return null;
-  const [, attrs = '', inner = ''] = formMatch;
-
-  const action = /\baction\s*=\s*["']([^"']*)["']/i.exec(attrs)?.[1];
-  if (!action) return null;
-
-  const method = (/\bmethod\s*=\s*["']([^"']*)["']/i.exec(attrs)?.[1] ?? 'POST').toUpperCase();
-
-  const fields = new Map<string, string>();
-  const inputRe = /<input\b[^>]*>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = inputRe.exec(inner)) !== null) {
-    const tag = m[0];
-    const name = /\bname\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1];
-    if (!name) continue;
-    const rawValue = /\bvalue\s*=\s*["']([\s\S]*?)["']/i.exec(tag)?.[1] ?? '';
-    fields.set(name, decodeHtmlAttr(rawValue));
-  }
-
   // The SSO payload field must be present. Submitting an arbitrary form could
   // otherwise post credentials or trigger an unintended action.
   const SSO_FIELDS = ['SAMLResponse', 'SAMLRequest', 'wresult', 'wa', 'id_token', 'code'];
-  if (!SSO_FIELDS.some((f) => fields.has(f))) return null;
-
   const autoSubmits =
     /document\.forms\s*\[\s*0\s*\]\s*\.submit|\.submit\(\)|onload\s*=/i.test(html);
   if (!autoSubmits) return null;
-
-  return {
-    action: new URL(decodeHtmlAttr(action), baseUrl).toString(),
-    method: method === 'GET' ? 'GET' : 'POST',
-    fields,
-  };
-}
-
-function decodeHtmlAttr(v: string): string {
-  return (
-    v
-      // Numeric entities first: decoding `&amp;` before them would turn
-      // `&amp;#x2f;` into `/` instead of the literal `&#x2f;`.
-      .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => {
-        const code = parseInt(h, 16);
-        return Number.isFinite(code) ? String.fromCodePoint(code) : _;
-      })
-      .replace(/&#(\d+);/g, (_, d: string) => {
-        const code = Number(d);
-        return Number.isFinite(code) ? String.fromCodePoint(code) : _;
-      })
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&amp;/g, '&')
-  );
+  return findForm(html, baseUrl, (form) => SSO_FIELDS.some((f) => form.fields.has(f)));
 }
 
 /** Azure AD serves a JS bootstrap page that retries itself with `sso_reload`. */

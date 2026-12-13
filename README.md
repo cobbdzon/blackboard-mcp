@@ -375,6 +375,16 @@ Every course tool takes a `courseId`, an internal id like `_12345_1` rather than
 | `bb_calendar` | Calendar events in a date range |
 | `bb_course_schedule` | A course's recurring meetings |
 
+### Student Dashboard (consulting-central)
+| Tool | Purpose |
+|---|---|
+| `bb_student_dashboard` | The Anthology consulting-central dashboard: due-today/tomorrow counts, next-7-days list, and per-course assignment progress across every course. With a `courseId`, that course's dashboard (grade line, late/completed/uncompleted lists) |
+| `bb_consulting_query` | Run one registered consulting-central query by UUID, signed, raw rows |
+
+Some tenants (Mapúa does) install a "Student Dashboard" LTI placement from Anthology consulting services. Its web app is fed by two services other than the Ultra API: CCSC dashboard/visualisation definitions on `api.cloudbb.blackboard.com`, and registered SQL-backed queries on the instance at `/webapps/consulting-central/webservice/query/json/{uuid}`, OAuth1-signed with a shared secret the LTI launch hands to the browser. `bb_student_dashboard` replays that launch with your session (the POST is the read-only LTI handshake itself), then resolves the dashboard's visualisations and executes their queries — whole-tenant aggregates the gradebook endpoints only expose one course at a time.
+
+The placement id defaults to Mapúa's (`_323_1`). On another tenant, find yours in a browser HAR (Network tab, filter `launchPlacement`) and pass `placementId`. Tenants without the placement simply fail this tool with that guidance; everything else is unaffected. See "Adapting to your institution" — `har import` now records consulting-central and CCSC paths as observed.
+
 ### Communication
 | Tool | Purpose |
 |---|---|
@@ -641,6 +651,7 @@ pnpm inspect         # MCP Inspector against the built server
 - **Office formats** download but don't extract.
 - **No OCR** for scanned PDFs.
 - **Ultra-oriented.** Courses in the older Classic experience expose less through this API. `bb_raw_request` is the fallback.
+- **Student Dashboard tools need the placement.** `bb_student_dashboard` / `bb_consulting_query` only work on tenants that install Anthology's consulting-central dashboard, and the default placement id (`_323_1`) is Mapúa's. Pass `placementId` for other tenants; without the placement these two tools fail with guidance and the rest of the server is unaffected.
 - **Unofficial.** This uses an internal API with no stability guarantee. Blackboard may change it without notice, which is why HAR import exists.
 - **WebAssign writes are per question.** There is no "submit whole assignment" tool; WebAssign marks an assignment complete when its questions are answered or exhausted. Multiple-choice answer submission is not implemented.
 - **WebAssign sessions are short.** They expire roughly every half hour. The tools re-launch automatically, but that needs a live Blackboard session and the browser's Cengage cookies, imported with `auth login`.

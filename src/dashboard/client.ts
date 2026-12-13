@@ -483,21 +483,28 @@ export class StudentDashboardSession {
       }),
     );
 
-    const sections: DashboardSection[] = [];
-    for (const viz of vizInfos) {
-      if (!viz.dataQuery) continue;
-      const params = resolveQueryStringParams(viz.queryString ?? '', {
-        userId: launch.batchUid,
-        courseId: opts.courseId,
-      });
-      const rows = await this.query(viz.dataQuery, params, opts.placementId);
-      sections.push({
-        title: viz.title ?? vizIds[sections.length] ?? 'Visualization',
-        type: viz.type ?? 'unknown',
-        queryUuid: viz.dataQuery,
-        rows,
-      });
-    }
+    // Queries run in parallel (HttpClient already caps concurrency); the map
+    // index keeps each fallback title aligned with its own visualisation id,
+    // even when an earlier visualisation has no query and is skipped.
+    const sections = (
+      await Promise.all(
+        vizInfos.map(async (viz, i): Promise<DashboardSection | null> => {
+          const queryUuid = viz.dataQuery;
+          if (!queryUuid) return null;
+          const params = resolveQueryStringParams(viz.queryString ?? '', {
+            userId: launch.batchUid,
+            courseId: opts.courseId,
+          });
+          const rows = await this.query(queryUuid, params, opts.placementId);
+          return {
+            title: viz.title ?? vizIds[i] ?? 'Visualization',
+            type: viz.type ?? 'unknown',
+            queryUuid,
+            rows,
+          };
+        }),
+      )
+    ).filter((s): s is DashboardSection => s !== null);
 
     return {
       dashboardTitle: dashboardInfo.title ?? 'Student Dashboard',

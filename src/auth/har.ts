@@ -97,6 +97,7 @@ export async function importHar(
   // The one serving the most /learn/api traffic, which is unambiguous even when
   // the recording also captured CDNs, analytics and LTI tools.
   const apiHostCounts = new Map<string, number>();
+  const consultingHostCounts = new Map<string, number>();
   for (const e of entries) {
     const url = e.request?.url;
     if (!url) continue;
@@ -104,13 +105,18 @@ export async function importHar(
       const u = new URL(url);
       if (u.pathname.startsWith('/learn/api/')) {
         apiHostCounts.set(u.host, (apiHostCounts.get(u.host) ?? 0) + 1);
+      } else if (u.pathname.startsWith('/webapps/consulting-central/')) {
+        // A recording of only the Student Dashboard LTI app has almost no
+        // /learn/api traffic; its queries still identify the instance.
+        consultingHostCounts.set(u.host, (consultingHostCounts.get(u.host) ?? 0) + 1);
       }
     } catch {
       /* skip malformed URLs */
     }
   }
 
-  const detected = [...apiHostCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const detected = [...apiHostCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
+    ?? [...consultingHostCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
   const baseUrl = opts.url
     ? normaliseBaseUrl(opts.url)
     : detected
@@ -139,16 +145,26 @@ export async function importHar(
     } catch {
       continue;
     }
-    if (u.host !== host) continue;
-
     if (!userAgent) {
       userAgent = e.request?.headers?.find((h) => h.name.toLowerCase() === 'user-agent')?.value;
     }
 
     // Only successful JSON API reads are evidence of a working endpoint.
     const status = e.response?.status ?? 0;
-    if (!u.pathname.startsWith('/learn/api/') && !u.pathname.startsWith('/institution/api/')) continue;
-    apiEntries += 1;
+    const isLearnApi =
+      (u.pathname.startsWith('/learn/api/') || u.pathname.startsWith('/institution/api/')) &&
+      u.host === host;
+    // The consulting-central Student Dashboard surface: signed queries on the
+    // instance plus CCSC definition reads on api.cloudbb. Not modelled as
+    // endpoint templates (their ids are tenant-registered UUIDs, and the data
+    // URL comes from the LTI launch), but recorded as observed so a dashboard
+    // HAR still documents what the tenant exposes. See src/dashboard/client.ts.
+    const isConsultingQuery =
+      u.host === host && u.pathname.startsWith('/webapps/consulting-central/webservice/query/json/');
+    const isCcsc =
+      u.host.endsWith('.blackboard.com') && u.pathname.includes('/ccsc/api/registrations/');
+    if (!isLearnApi && !isConsultingQuery && !isCcsc) continue;
+    if (isLearnApi) apiEntries += 1;
     if (status < 200 || status >= 300) continue;
 
     const method = (e.request?.method ?? 'GET').toUpperCase();

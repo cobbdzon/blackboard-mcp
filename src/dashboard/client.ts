@@ -69,6 +69,7 @@ export interface DashboardSection {
 export interface DashboardData {
   dashboardTitle: string;
   dashboardId: string;
+  placementId: string;
   sections: DashboardSection[];
 }
 
@@ -236,7 +237,6 @@ export function parseServerInfo(html: string): {
 export class StudentDashboardSession {
   private launches = new Map<string, DashboardLaunch>();
   private launching = new Map<string, Promise<DashboardLaunch>>();
-  private lastPlacementId: string | undefined;
 
   constructor(readonly client: BlackboardClient) {}
 
@@ -255,16 +255,14 @@ export class StudentDashboardSession {
     else this.launches.clear();
   }
 
-  private resolvePlacement(placementId?: string): string {
-    return placementId ?? this.lastPlacementId ?? DEFAULT_DASHBOARD_PLACEMENT_ID;
-  }
-
   /**
    * Replays the browser's LTI launch for a placement and returns the parsed
-   * `serverInfo`. Cached until the launch token nears expiry.
+   * `serverInfo`. Cached until the launch token nears expiry. An omitted
+   * placementId always means the documented default — one caller's foreign
+   * placement never silently becomes everyone else's default.
    */
   async launch(placementId?: string): Promise<DashboardLaunch> {
-    const id = this.resolvePlacement(placementId);
+    const id = placementId ?? DEFAULT_DASHBOARD_PLACEMENT_ID;
     const cached = this.launches.get(id);
     if (cached && cached.expiresAt > Date.now()) return cached;
 
@@ -274,7 +272,6 @@ export class StudentDashboardSession {
     const pending = this.doLaunch(id)
       .then((launch) => {
         this.launches.set(id, launch);
-        this.lastPlacementId = id;
         return launch;
       })
       .finally(() => {
@@ -384,7 +381,14 @@ export class StudentDashboardSession {
     };
   }
 
-  /** Runs `fn` against a launch, re-launching once if the credentials went stale. */
+  /**
+   * Runs `fn` against a launch, re-launching once if the launch credentials
+   * went stale. Stale dashboard credentials surface as SESSION_EXPIRED (401,
+   * or a 403 whose body says the session died); the HttpClient has already
+   * had its chance to refresh the underlying Blackboard session by then.
+   * A genuine FORBIDDEN (403 permission denial) is not retried: re-launching
+   * and replaying the identical request would fail identically.
+   */
   private async withLaunch<T>(
     placementId: string | undefined,
     fn: (launch: DashboardLaunch) => Promise<T>,
@@ -393,8 +397,8 @@ export class StudentDashboardSession {
       return await fn(await this.launch(placementId));
     } catch (err) {
       const be = toBlackboardError(err);
-      if (be.code === 'FORBIDDEN' || be.code === 'SESSION_EXPIRED') {
-        this.invalidate(this.resolvePlacement(placementId));
+      if (be.code === 'SESSION_EXPIRED') {
+        this.invalidate(placementId ?? DEFAULT_DASHBOARD_PLACEMENT_ID);
         return fn(await this.launch(placementId));
       }
       throw be;
@@ -513,6 +517,7 @@ export class StudentDashboardSession {
     return {
       dashboardTitle: dashboardInfo.title ?? 'Student Dashboard',
       dashboardId: dashboardInfo.id ?? opts.dashboardId ?? launch.dashboardId ?? '',
+      placementId: launch.placementId,
       sections,
     };
   }

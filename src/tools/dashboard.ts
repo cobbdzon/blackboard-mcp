@@ -252,9 +252,8 @@ export function registerDashboardTools(server: McpServer): void {
         }
       }
 
-      const launch = await session.launch(args.placementId);
       const data = await session.dashboardSections({
-        placementId: launch.placementId,
+        placementId: args.placementId,
         courseId: humanCourseId,
       });
 
@@ -263,7 +262,7 @@ export function registerDashboardTools(server: McpServer): void {
           humanCourseId,
           courseLabelText,
           limit,
-          placementId: launch.placementId,
+          placementId: data.placementId,
         }),
       );
     }),

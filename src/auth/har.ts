@@ -7,6 +7,7 @@ import {
 import { BlackboardError } from '../lib/errors.js';
 import { log } from '../lib/logger.js';
 import { fmtBytes } from '../lib/files.js';
+import { isBlackboardHost } from '../lib/hosts.js';
 
 interface HarEntry {
   request?: {
@@ -95,28 +96,29 @@ export async function importHar(
 
   // ── which host is the Blackboard instance? ──
   // The one serving the most /learn/api traffic, which is unambiguous even when
-  // the recording also captured CDNs, analytics and LTI tools.
-  const apiHostCounts = new Map<string, number>();
-  const consultingHostCounts = new Map<string, number>();
+  // the recording also captured CDNs, analytics and LTI tools. A recording of
+  // only the Student Dashboard LTI app has almost no /learn/api traffic, so
+  // consulting-central traffic is the fallback signal.
+  const hostCounts = { learn: new Map<string, number>(), consulting: new Map<string, number>() };
   for (const e of entries) {
     const url = e.request?.url;
     if (!url) continue;
     try {
       const u = new URL(url);
-      if (u.pathname.startsWith('/learn/api/')) {
-        apiHostCounts.set(u.host, (apiHostCounts.get(u.host) ?? 0) + 1);
-      } else if (u.pathname.startsWith('/webapps/consulting-central/')) {
-        // A recording of only the Student Dashboard LTI app has almost no
-        // /learn/api traffic; its queries still identify the instance.
-        consultingHostCounts.set(u.host, (consultingHostCounts.get(u.host) ?? 0) + 1);
-      }
+      const kind = u.pathname.startsWith('/learn/api/')
+        ? 'learn'
+        : u.pathname.startsWith('/webapps/consulting-central/')
+          ? 'consulting'
+          : null;
+      if (kind) hostCounts[kind].set(u.host, (hostCounts[kind].get(u.host) ?? 0) + 1);
     } catch {
       /* skip malformed URLs */
     }
   }
 
-  const detected = [...apiHostCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
-    ?? [...consultingHostCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const topHost = (counts: Map<string, number>) =>
+    [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const detected = topHost(hostCounts.learn) ?? topHost(hostCounts.consulting);
   const baseUrl = opts.url
     ? normaliseBaseUrl(opts.url)
     : detected
@@ -151,20 +153,9 @@ export async function importHar(
 
     // Only successful JSON API reads are evidence of a working endpoint.
     const status = e.response?.status ?? 0;
-    const isLearnApi =
-      (u.pathname.startsWith('/learn/api/') || u.pathname.startsWith('/institution/api/')) &&
-      u.host === host;
-    // The consulting-central Student Dashboard surface: signed queries on the
-    // instance plus CCSC definition reads on api.cloudbb. Not modelled as
-    // endpoint templates (their ids are tenant-registered UUIDs, and the data
-    // URL comes from the LTI launch), but recorded as observed so a dashboard
-    // HAR still documents what the tenant exposes. See src/dashboard/client.ts.
-    const isConsultingQuery =
-      u.host === host && u.pathname.startsWith('/webapps/consulting-central/webservice/query/json/');
-    const isCcsc =
-      u.host.endsWith('.blackboard.com') && u.pathname.includes('/ccsc/api/registrations/');
-    if (!isLearnApi && !isConsultingQuery && !isCcsc) continue;
-    if (isLearnApi) apiEntries += 1;
+    const kind = harPathKind(u, host);
+    if (!kind) continue;
+    if (kind === 'learn') apiEntries += 1;
     if (status < 200 || status >= 300) continue;
 
     const method = (e.request?.method ?? 'GET').toUpperCase();
@@ -251,6 +242,27 @@ export async function importHar(
     sessionCaptured,
     userAgent,
   };
+}
+
+type HarPathKind = 'learn' | 'consulting' | 'ccsc';
+
+/**
+ * Classifies a HAR request URL against the instance host. Beyond Learn API
+ * reads, the consulting-central Student Dashboard surface is recognised —
+ * signed queries on the instance plus CCSC definition reads on
+ * api.cloudbb — not modelled as endpoint templates (their ids are
+ * tenant-registered UUIDs, and the data URL comes from the LTI launch), but
+ * recorded as observed so a dashboard HAR still documents what the tenant
+ * exposes. See src/dashboard/client.ts.
+ */
+function harPathKind(u: URL, host: string): HarPathKind | null {
+  if (u.host === host) {
+    if (u.pathname.startsWith('/learn/api/') || u.pathname.startsWith('/institution/api/')) return 'learn';
+    if (u.pathname.startsWith('/webapps/consulting-central/webservice/query/json/')) return 'consulting';
+    return null;
+  }
+  if (isBlackboardHost(u.hostname) && u.pathname.includes('/ccsc/api/registrations/')) return 'ccsc';
+  return null;
 }
 
 /** True when two normalised paths differ only in their `/vN/` segments. */

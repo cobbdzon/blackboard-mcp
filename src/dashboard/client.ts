@@ -1,9 +1,23 @@
 import type { BlackboardClient } from '../client/index.js';
 import { BlackboardError, toBlackboardError } from '../lib/errors.js';
-import { decodeEntities, findForm, type ParsedForm } from '../lib/extract.js';
 import { isBlackboardHost } from '../lib/hosts.js';
 import { log } from '../lib/logger.js';
+import {
+  DEFAULT_DASHBOARD_PLACEMENT_ID,
+  parseDashboardLaunchForm,
+  parseServerInfo,
+  type DashboardAppProfile,
+  type DashboardLaunch,
+} from './launch.js';
 import { signOAuth1 } from './oauth1.js';
+
+export {
+  DEFAULT_DASHBOARD_PLACEMENT_ID,
+  parseDashboardLaunchForm,
+  parseServerInfo,
+  type DashboardAppProfile,
+  type DashboardLaunch,
+};
 
 /**
  * The Anthology "consulting-central" Student Dashboard, called without a
@@ -34,29 +48,6 @@ import { signOAuth1 } from './oauth1.js';
  * If a tenant has no such placement, the launch fails with guidance; every
  * other tool in this server uses the Ultra API and is unaffected.
  */
-
-/** Mapua's Student Dashboard placement. Tenants differ: pass `placementId`. */
-export const DEFAULT_DASHBOARD_PLACEMENT_ID = '_323_1';
-
-export interface DashboardAppProfile {
-  ccscUrl: string;
-  dataUrl: string;
-  queryServiceUrl: string;
-  restTargetUrl: string;
-  oauthConsumerKey: string;
-  oauthSharedSecretKey: string;
-}
-
-export interface DashboardLaunch {
-  placementId: string;
-  /** Epoch ms after which the launch credentials should be renewed. */
-  expiresAt: number;
-  appProfile: DashboardAppProfile;
-  xBlackboard: { ltiLaunchId: string; signature: string; site: string };
-  /** The `batch_uid` every query is scoped to (the launch's sourced id). */
-  batchUid: string;
-  dashboardId?: string;
-}
 
 export interface DashboardSection {
   title: string;
@@ -108,10 +99,17 @@ export function classifySection(title: string): SectionKind {
 }
 
 /**
+ * Tokens in a `queryString` template that stand for the signed-in user.
+ * Add a token here when a tenant visualisation uses another one; anything
+ * else is logged and dropped rather than sent as a placeholder token the
+ * query would choke on.
+ */
+const USER_QUERY_TOKENS = new Set(['user_id']);
+
+/**
  * Resolves a visualisation's `queryString` template into concrete parameters:
  * `@X@user_id@X@` is the signed-in user, a literal `course_id` value is the
- * course placeholder. Unknown `@X@...@X@` tokens are dropped rather than sent
- * as placeholders the query would choke on.
+ * course placeholder (dropped when no course is in scope).
  */
 export function resolveQueryStringParams(
   queryString: string,
@@ -125,7 +123,8 @@ export function resolveQueryStringParams(
     const raw = eq === -1 ? '' : pair.slice(eq + 1);
     const token = /^@X@(.+)@X@$/.exec(raw);
     if (token) {
-      if (token[1]!.includes('user')) params[key] = substitution.userId;
+      if (USER_QUERY_TOKENS.has(token[1]!)) params[key] = substitution.userId;
+      else log.debug(`Dropping unknown dashboard query token @X@${token[1]}@X@`);
       continue;
     }
     if (key === 'course_id' && raw === 'course_id') {
@@ -135,84 +134,6 @@ export function resolveQueryStringParams(
     params[key] = raw;
   }
   return params;
-}
-
-/**
- * Finds the LTI launch form (`bltiLaunchForm`) in a launchPlacement page: the
- * form carrying `oauth_consumer_key` + `oauth_signature` hidden fields, posted
- * to the tool provider by the browser.
- */
-export function parseDashboardLaunchForm(html: string, baseUrl: string): ParsedForm | null {
-  return findForm(
-    html,
-    baseUrl,
-    (form) => form.fields.has('oauth_consumer_key') && form.fields.has('oauth_signature'),
-  );
-}
-
-/**
- * Extracts the `serverInfo` JSON the launch POST embeds in an `ng-init`
- * attribute. The attribute value is HTML-entity-encoded; decode first, then
- * take the balanced `{...}` object following `serverInfo=`.
- */
-export function parseServerInfo(html: string): {
-  appProfile: DashboardAppProfile;
-  xBlackboard: DashboardLaunch['xBlackboard'];
-  ltiLaunchData: Record<string, string>;
-  authTokenExpiresIn?: number;
-} {
-  const at = html.indexOf('serverInfo=');
-  if (at === -1) throw new Error('no serverInfo in launch response');
-  const decoded = decodeEntities(html.slice(at));
-  const start = decoded.indexOf('{');
-  if (start === -1) throw new Error('serverInfo is not a JSON object');
-
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  let end = -1;
-  for (let i = start; i < decoded.length; i += 1) {
-    const ch = decoded[i]!;
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === '\\') {
-      escaped = true;
-      continue;
-    }
-    if (ch === '"') {
-      inString = !inString;
-      continue;
-    }
-    if (inString) continue;
-    if (ch === '{') depth += 1;
-    else if (ch === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        end = i + 1;
-        break;
-      }
-    }
-  }
-  if (end === -1) throw new Error('serverInfo JSON is unbalanced');
-
-  const parsed = JSON.parse(decoded.slice(start, end)) as Record<string, unknown>;
-  const appProfile = parsed['appProfile'] as DashboardAppProfile | undefined;
-  const xBlackboard = parsed['xBlackboard'] as DashboardLaunch['xBlackboard'] | undefined;
-  if (!appProfile?.oauthSharedSecretKey || !appProfile.dataUrl || !appProfile.ccscUrl) {
-    throw new Error('launch response has no usable appProfile');
-  }
-  if (!xBlackboard?.site || !xBlackboard.ltiLaunchId || !xBlackboard.signature) {
-    throw new Error('launch response has no usable xBlackboard block');
-  }
-  const authToken = parsed['authToken'] as { expires_in?: number } | undefined;
-  return {
-    appProfile,
-    xBlackboard,
-    ltiLaunchData: (parsed['ltiLaunchData'] as Record<string, string> | undefined) ?? {},
-    authTokenExpiresIn: authToken?.expires_in,
-  };
 }
 
 /** One Student Dashboard session per Blackboard client (shared cookie jar). */
@@ -505,7 +426,7 @@ export class StudentDashboardSession {
   }
 }
 
-interface CcscInfo {
+export interface CcscInfo {
   id?: string;
   title?: string;
   type?: string;
@@ -522,14 +443,21 @@ interface CcscRegistration {
   info?: CcscInfo;
 }
 
-/** Picks the student dashboard (or per-course student dashboard) from CCSC's list. */
-function pickDashboard(infos: CcscInfo[], courseMode: boolean): CcscInfo {
+/**
+ * Picks the student dashboard (or per-course student dashboard) from CCSC's
+ * list. Title matching is the primary signal (CCSC registrations carry no
+ * reliable type discriminator); a matching `type` is the fallback before
+ * "first available".
+ */
+export function pickDashboard(infos: CcscInfo[], courseMode: boolean): CcscInfo {
   const titled = infos.filter((i) => typeof i.title === 'string');
   const byTitle = (re: RegExp) => titled.find((i) => re.test(i.title!));
+  const byType = (re: RegExp) => titled.find((i) => typeof i.type === 'string' && re.test(i.type));
   const picked = courseMode
-    ? byTitle(/student course dashboard/i) ?? byTitle(/course dashboard/i)
+    ? byTitle(/student course dashboard/i) ?? byTitle(/course dashboard/i) ?? byType(/course/i)
     : byTitle(/^student dashboard$/i) ??
-      titled.find((i) => /student dashboard/i.test(i.title!) && !/course/i.test(i.title!));
+      titled.find((i) => /student dashboard/i.test(i.title!) && !/course/i.test(i.title!)) ??
+      byType(/student/i);
   const chosen = picked ?? titled.find((i) => i.available !== false) ?? titled[0];
   if (!chosen) {
     throw new BlackboardError('UPSTREAM', 'CCSC returned no dashboards for this site.', {
